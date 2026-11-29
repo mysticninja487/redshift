@@ -71,7 +71,7 @@ function liveMeta(url) {
   const st = stationAt(url), song = SONGS[Math.floor(performance.now() / 20000) % SONGS.length], [a, t] = song.split(' - ');
   return { path: url, title: t, artist: a, album: st.name, album_artist: a, genre: (st.tags || '').split(',')[0].trim(), year: null, track_no: null, disc_no: null, duration_secs: 0, sample_rate: st.lossless ? 44100 : 44100, bit_depth: st.lossless ? 16 : null, channels: 2, bitrate_kbps: st.bitrate || null, format: st.codec.toLowerCase(), replaygain_track_db: null, replaygain_album_db: null, has_embedded_lyrics: false, modified: 0, size: 0, added: 0 };
 }
-const find = (path) => (isUrl(path) ? liveMeta(path) : /^subsonic:\/\//i.test(path) ? svFindSong(path) : /^archive:\/\//i.test(path) ? arFindSong(path) : tracks.find((t) => t.path === path) ?? byPath().get(path));
+const find = (path) => (isUrl(path) ? liveMeta(path) : /^subsonic:\/\//i.test(path) ? svFindSong(path) : /^archive:\/\//i.test(path) ? arFindSong(path) : /^ytmusic:\/\//i.test(path) ? ytFindSong(path) : tracks.find((t) => t.path === path) ?? byPath().get(path));
 
 function albums() {
   const map = new Map();
@@ -89,7 +89,7 @@ const artists = () => {
 const coverCache = new Map();
 window.__REDSHIFT_FONT__ = (file) => `fonts/${file}`;
 window.__REDSHIFT_COVER__ = (path) => {
-  const dp = decodeURIComponent(path), cm = /^subsonic-cover:\/\/al-(\d+)$/i.exec(dp) ?? /^archive-cover:\/\/item-(\d+)$/i.exec(dp);
+  const dp = decodeURIComponent(path), cm = /^subsonic-cover:\/\/al-(\d+)$/i.exec(dp) ?? /^archive-cover:\/\/item-(\d+)$/i.exec(dp) ?? ytCoverAlbum(dp);
   const t = cm ? { path: dp, _album: Number(cm[1]) } : find(dp);
   if (!t) return 'data:,';
   const ec = EDITS.get(t.path)?.cover;
@@ -169,11 +169,31 @@ const arFindSong = (path) => { const m = /^archive:\/\/item-(\d+)\/(.+)$/i.exec(
   return { path, title: t.title, artist: t.artist, album: t.album, album_artist: t.artist, genre: '', year: t.year, track_no: t.track, disc_no: null, duration_secs: t.duration_secs, sample_rate: t.sample_rate ?? 44100, bit_depth: t.bit_depth, channels: 2, bitrate_kbps: t.bitrate_kbps, format: t.suffix, size: t.size, added: 0, modified: 0, _album: t._i }; };
 const arGate = () => { if (!S.online.enabled || S.online.archive === false) throw new Error('You are offline. Turn on Go online in Settings.'); };
 
+// ---------------------------------------------------------------- YouTube Music (a tiny fake)
+const ytId = (i, n) => `YTm${i}${n}`.padEnd(11, '_');
+const ytThumb = (i) => `https://lh3.googleusercontent.com/al${i}=w544-h544`;
+const ytHex = (str) => [...new TextEncoder().encode(str)].map((b) => b.toString(16).padStart(2, '0')).join('');
+function ytCoverAlbum(dp) {
+  const u = /^ytmusic-cover:\/\/u\.([0-9a-f]+)$/i.exec(dp); if (u) { const m = /\/al(\d+)=/.exec(String.fromCharCode(...u[1].match(/../g).map((x) => parseInt(x, 16)))); return m ? [dp, m[1]] : null; }
+  const v = /^ytmusic-cover:\/\/(YTm(\d)\d_+)$/i.exec(dp); return v ? [dp, v[2]] : null;
+}
+const ytSongs = (i) => ALBUMS[i].titles.slice(0, 9).map((title, n) => ({ kind: 'song', id: ytId(i, n), title, subtitle: `${ALBUMS[i].artist} • ${ALBUMS[i].title}`, artists: [{ name: ALBUMS[i].artist, id: `UCartist${i}` }], album: { name: ALBUMS[i].title, id: `MPREb_${i}` }, duration_secs: 170 + ((i * 29 + n * 61) % 150), year: ALBUMS[i].year, thumb: ytThumb(i), plays: null, playlist_id: null, params: null, explicit: n === 3 && i === 1 }));
+const ytAllSongs = ALBUMS.flatMap((_, i) => ytSongs(i));
+const ytAlbumCard = (i) => ({ kind: 'album', id: `MPREb_${i}`, title: ALBUMS[i].title, subtitle: `Album • ${ALBUMS[i].artist} • ${ALBUMS[i].year}`, artists: [{ name: ALBUMS[i].artist, id: `UCartist${i}` }], album: null, duration_secs: null, year: ALBUMS[i].year, thumb: ytThumb(i), plays: null, playlist_id: `OLAK_${i}`, params: null, explicit: false });
+const ytArtistCard = (i) => ({ kind: 'artist', id: `UCartist${i}`, title: ALBUMS[i].artist, subtitle: '1.2M subscribers', artists: [], album: null, duration_secs: null, year: null, thumb: ytThumb(i), plays: null, playlist_id: null, params: null, explicit: false });
+const ytPlaylistCard = (i) => ({ kind: 'playlist', id: `VLPL${i}`, title: ['Chill mix', 'Late night drive', 'Focus', 'Sunday morning'][i % 4], subtitle: `Playlist • YouTube Music`, artists: [], album: null, duration_secs: null, year: null, thumb: ytThumb(i + 1), plays: null, playlist_id: `PL${i}`, params: null, explicit: false });
+const ytFindSong = (path) => { const id = path.replace(/^ytmusic:\/\//i, ''); const s = ytAllSongs.find((x) => x.id === id); if (!s) return null;
+  const i = Number(id[3]); return { path, title: s.title, artist: s.artists[0].name, album: s.album.name, album_artist: s.artists[0].name, genre: '', year: s.year, track_no: null, disc_no: null, duration_secs: s.duration_secs, sample_rate: 48000, bit_depth: null, channels: 2, bitrate_kbps: 128, format: 'aac', size: 0, added: 0, modified: 0, _album: i }; };
+const ytGate = () => { if (!S.online.enabled || !S.online.ytmusic) throw new Error('You are offline. Turn on Go online in Settings.'); };
+const ytPage = (o) => ({ title: '', subtitle: '', description: '', thumb: '', artists: [], year: null, kind: '', stats: '', play_playlist_id: null, play_video_id: null, sections: [], continuation: null, ...o });
+const ytSection = (title, items, extra = {}) => ({ title, items, more: null, continuation: null, ...extra });
+const YT_TOOLS = { ytdlp_version: '2026.10.28', deno_version: '2.1.4', folder: 'C:\\Users\\you\\AppData\\Roaming\\Redshift\\tools' };
+
 // ---------------------------------------------------------------- player
 const listeners = {};
 const emit = (name, payload) => (listeners[name] ?? []).forEach((cb) => setTimeout(() => cb({ payload })));
 const S = {
-  online: { enabled: new URLSearchParams(location.search).has('online'), radio: true, server: true, archive: true, lyrics: true, auto_lyrics: true, lyrics_provider: 'auto', updates: true },
+  online: { enabled: new URLSearchParams(location.search).has('online'), ytmusic: new URLSearchParams(location.search).has('ytmusic'), radio: true, server: true, archive: true, lyrics: true, auto_lyrics: true, lyrics_provider: 'auto', updates: true },
   entries: [], seq: 1, cur: null, status: 'stopped', pos: 0, t0: 0, volume: 0.8, muted: false, shuffle: false, repeat: 'off',
   crossfade: 4, rate: { speed: 1, pitch_semitones: 0, keep_pitch: true }, rg: 'track', rgPre: 0, device: null,
   eq: { enabled: true, preamp_db: 0, gains_db: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
@@ -430,7 +450,7 @@ const cmds = {
   sleep_status: () => sleepStatus(),
   listening_totals: ({ ranges }) => ranges.map(([a, b]) => { const rows = heardIn(a, b); return { secs: rows.reduce((n, x) => n + x.secs, 0), plays: rows.reduce((n, x) => n + x.plays, 0) }; }),
   listening_report: ({ from, to, tzOffsetMin }) => listeningReport(from, to, tzOffsetMin),
-  app_info: () => ({ version: '0.7.5', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
+  app_info: () => ({ version: '0.7.6', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
   open_data_folder: () => null,
   song_info: ({ path }) => {
     const t = tracks.find((x) => x.path === path); if (!t) throw new Error('That file isn\u2019t there any more');
@@ -519,7 +539,7 @@ const cmds = {
     if (!S.online.enabled) throw 'online features are turned off';
     NET_LOG.unshift({ time: Math.floor(Date.now() / 1000), purpose: 'Update check', host: 'api.github.com', url: 'https://api.github.com/repos/mysticninja487/redshift/releases/latest', status: 200, bytes: 1180, cached: false, error: null });
     await new Promise((r) => setTimeout(r, 300));
-    return globalThis.__mockUpdate ?? { current: '0.7.5', latest: '0.7.6', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
+    return globalThis.__mockUpdate ?? { current: '0.7.6', latest: '0.7.7', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
   },
   download_update: async ({ asset }) => { for (let i = 1; i <= 10; i++) { emit('update-progress', { done: asset.size * i / 10, total: asset.size }); await new Promise((r) => setTimeout(r, 120)); } return '/mock/updates/' + asset.name; },
   install_update: () => { globalThis.__mockInstalled = true; },
@@ -571,6 +591,36 @@ const cmds = {
     return { identifier, title: ALBUMS[i].title, creator: ALBUMS[i].artist, date: String(ALBUMS[i].year), description: 'Recorded live. Taper notes: source > mics > recorder > FLAC. Shared with the artist\u2019s permission.', license_url: 'https://creativecommons.org/licenses/by-nc-sa/4.0/', tracks, hidden_lossy: all.length - tracks.length, details_url: `https://archive.org/details/${identifier}` };
   },
   archive_play: ({ paths, start }) => { arGate(); cmds.set_queue({ paths, start, autoplay: true }); },
+  ytmusic_search: ({ query, filter }) => {
+    ytGate(); const q = (query || '').toLowerCase(); const words = q.split(/\s+/).filter(Boolean);
+    const hit = (txt) => words.every((w) => txt.toLowerCase().includes(w));
+    const songs = ytAllSongs.filter((x) => hit(`${x.title} ${x.artists[0].name} ${x.album.name}`)), albums = ALBUMS.map((_, i) => i).filter((i) => hit(`${ALBUMS[i].title} ${ALBUMS[i].artist}`)).map(ytAlbumCard),
+      artists = ALBUMS.map((_, i) => i).filter((i) => hit(ALBUMS[i].artist)).map(ytArtistCard), lists = [0, 1, 2, 3].map(ytPlaylistCard).filter((x) => hit(x.title));
+    const sections = [];
+    const add = (t, items) => { if (items.length) sections.push(ytSection(t, items)); };
+    if (!filter) { add('Top result', songs.slice(0, 1)); add('Songs', songs.slice(1, 6)); add('Albums', albums); add('Artists', artists); add('Playlists', lists); }
+    else if (filter === 'songs' || filter === 'videos') add(filter === 'songs' ? 'Songs' : 'Videos', songs);
+    else add(filter[0].toUpperCase() + filter.slice(1), { albums, artists, playlists: lists }[filter] ?? []);
+    return ytPage({ sections });
+  },
+  ytmusic_page: ({ id }) => {
+    ytGate();
+    if (id === 'FEmusic_home') return ytPage({ sections: [ytSection('Quick picks', ytAllSongs.filter((_, k) => k % 5 === 0).slice(0, 12)), ytSection('Albums for you', [0, 1, 2, 3, 4, 5].map(ytAlbumCard)), ytSection('Mixed for you', [0, 1, 2, 3].map(ytPlaylistCard)), ytSection('Artists you may like', [0, 1, 2, 3, 4].map(ytArtistCard))] });
+    if (id === 'FEmusic_explore') return ytPage({ sections: [ytSection('', [], {}), ytSection('Moods & genres', ['Chill', 'Focus', 'Workout', 'Party', 'Sleep', 'Commute', 'Romance', 'Feel good'].map((t, k) => ({ kind: 'category', id: 'FEmusic_moods_and_genres_category', title: t, subtitle: '', artists: [], album: null, duration_secs: null, year: null, thumb: '', plays: null, playlist_id: null, params: `p${k}`, explicit: false }))), ytSection('New albums & singles', [5, 4, 3, 2].map(ytAlbumCard)), ytSection('Charts', [0, 1, 2].map(ytPlaylistCard))].filter((x) => x.items.length) });
+    let m;
+    if ((m = /^MPREb_(\d)$/.exec(id))) { const i = Number(m[1]); return ytPage({ kind: 'album', title: ALBUMS[i].title, subtitle: `Album • ${ALBUMS[i].year}`, thumb: ytThumb(i), artists: [{ name: ALBUMS[i].artist, id: `UCartist${i}` }], year: ALBUMS[i].year, stats: `${ytSongs(i).length} songs • 34 minutes`, play_playlist_id: `OLAK_${i}`, sections: [ytSection('', ytSongs(i))] }); }
+    if ((m = /^UCartist(\d)$/.exec(id))) { const i = Number(m[1]); return ytPage({ kind: 'artist', title: ALBUMS[i].artist, subtitle: '1.2M subscribers', description: 'An artist from the test library. This text is only here to check that long descriptions wrap well.', thumb: ytThumb(i), play_video_id: ytId(i, 0), sections: [ytSection('Songs', ytSongs(i).slice(0, 5)), ytSection('Albums', [i, (i + 1) % 6].map(ytAlbumCard)), ytSection('Fans might also like', [(i + 2) % 6, (i + 3) % 6].map(ytArtistCard))] }); }
+    if ((m = /^VLPL(\d)$/.exec(id))) { const k = Number(m[1]); return ytPage({ kind: 'playlist', title: ytPlaylistCard(k).title, subtitle: 'Playlist • YouTube Music', thumb: ytThumb(k + 1), stats: '24 songs', sections: [ytSection('', ytAllSongs.slice(k * 4, k * 4 + 12))], continuation: 'c:more' }); }
+    return ytPage({ title: 'Chill', sections: [ytSection('Playlists', [0, 1, 2, 3].map(ytPlaylistCard))] });
+  },
+  ytmusic_more: () => { ytGate(); return [[ytSection('', ytAllSongs.slice(30, 36))], null]; },
+  ytmusic_watch: ({ videoId }) => { ytGate(); const at = ytAllSongs.findIndex((x) => x.id === videoId); return { items: [...ytAllSongs.slice(at + 1), ...ytAllSongs.slice(0, at)].slice(0, 20), lyrics_id: null }; },
+  ytmusic_page_songs: ({ id }) => { ytGate(); const m = /^MPREb_(\d)$/.exec(id); return m ? ytSongs(Number(m[1])) : ytAllSongs.slice(0, 12); },
+  ytmusic_play: ({ ids, start }) => { ytGate(); cmds.set_queue({ paths: ids.map((i) => `ytmusic://${i}`), start, autoplay: true }); },
+  ytmusic_tools: () => YT_TOOLS,
+  ytmusic_install: () => {}, ytmusic_install_state: () => ({ running: false, step: '', done: 0, total: null, error: null, finished: true, status: YT_TOOLS }),
+  ytmusic_test: async () => [{ name: 'Browse YouTube Music', ok: true, detail: 'Home returned 4 shelves' }, { name: 'Find a song\u2019s audio', ok: true, detail: 'm4a, 128 kbit/s (yt-dlp 2026.10.28)' }, { name: 'Play a few seconds', ok: true, detail: 'read 512 KiB in 0.6 s' }],
+  ytmusic_save_diagnostic: () => 'C:\\Users\\you\\AppData\\Roaming\\Redshift\\ytmusic-diagnostic.json', ytmusic_clear_cache: () => {},
   server_search: ({ query }) => { svGate(); const q = query.toLowerCase(); return { artists: [], albums: SV_ALBUMS.filter((a) => a.name.toLowerCase().includes(q)).map(svAlbum), songs: svAll.filter((x) => x.title.toLowerCase().includes(q)).slice(0, 20) }; },
   radio_search: ({ query }) => {
     if (!S.online.enabled || S.online.radio === false) throw new Error('You are offline. Turn on Go online in Settings.');

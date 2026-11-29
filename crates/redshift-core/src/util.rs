@@ -80,10 +80,63 @@ pub fn archive_cover_id(path: &std::path::Path) -> Option<String> {
     (s.len() > ARCHIVE_COVER_PREFIX.len() && s[..ARCHIVE_COVER_PREFIX.len()].eq_ignore_ascii_case(ARCHIVE_COVER_PREFIX)).then(|| s[ARCHIVE_COVER_PREFIX.len()..].to_string())
 }
 
-/// A song that is fetched from somewhere else in pieces and plays like a file: one on the person's
-/// own server or one from the Internet Archive.
+/// The queue "path" of a song from YouTube Music: `ytmusic://` and the 11-character video id.
+pub const YTMUSIC_SONG_PREFIX: &str = "ytmusic://";
+
+/// Whether `id` looks like a YouTube video id (11 letters, digits, `-` and `_`). Anything else is
+/// refused before it can reach a command line or a file name.
+pub fn valid_video_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn ytmusic_song_path(id: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("{YTMUSIC_SONG_PREFIX}{id}"))
+}
+
+/// The video id in a path made by [`ytmusic_song_path`] (only if it is a valid id).
+pub fn ytmusic_song_id(path: &std::path::Path) -> Option<String> {
+    let s = path.to_str()?.trim();
+    (s.len() > YTMUSIC_SONG_PREFIX.len() && s[..YTMUSIC_SONG_PREFIX.len()].eq_ignore_ascii_case(YTMUSIC_SONG_PREFIX))
+        .then(|| s[YTMUSIC_SONG_PREFIX.len()..].to_string())
+        .filter(|id| valid_video_id(id))
+}
+
+/// A song's picture, addressed the way the front end asks for covers: by a path.
+pub const YTMUSIC_COVER_PREFIX: &str = "ytmusic-cover://";
+
+pub fn ytmusic_cover_path(id: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("{YTMUSIC_COVER_PREFIX}{id}"))
+}
+
+/// A picture by its address (an album's, a playlist's): `u.` and the address in hex, so it fits in
+/// a path.
+pub fn ytmusic_cover_path_for_url(url: &str) -> std::path::PathBuf {
+    let hex: String = url.bytes().map(|b| format!("{b:02x}")).collect();
+    ytmusic_cover_path(&format!("u.{hex}"))
+}
+
+/// What follows `ytmusic-cover://`: a video id, or `u.` and a hex-coded address.
+pub fn ytmusic_cover_token(path: &std::path::Path) -> Option<String> {
+    let s = path.to_str()?.trim();
+    (s.len() > YTMUSIC_COVER_PREFIX.len() && s[..YTMUSIC_COVER_PREFIX.len()].eq_ignore_ascii_case(YTMUSIC_COVER_PREFIX))
+        .then(|| s[YTMUSIC_COVER_PREFIX.len()..].to_string())
+        .filter(|t| valid_video_id(t) || (t.starts_with("u.") && t.len() <= 1500 && t[2..].bytes().all(|b| b.is_ascii_hexdigit())))
+}
+
+/// The address inside a `u.` token.
+pub fn ytmusic_cover_url(token: &str) -> Option<String> {
+    let hex = token.strip_prefix("u.")?;
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect();
+    String::from_utf8(bytes?).ok()
+}
+
+/// A song that is fetched from somewhere else and plays like a file: one on the person's own
+/// server, one from the Internet Archive or one from YouTube Music.
 pub fn is_remote_song(path: &std::path::Path) -> bool {
-    server_song_id(path).is_some() || archive_song_parts(path).is_some()
+    server_song_id(path).is_some() || archive_song_parts(path).is_some() || ytmusic_song_id(path).is_some()
 }
 
 /// An address a stream is played from, as opposed to a file on disk. Streams ride through the queue
@@ -109,7 +162,7 @@ mod tests {
         assert_eq!(archive_song_parts(Path::new("archive://onlyid")), None);
         assert_eq!(archive_song_parts(Path::new("archive:///file.mp3")), None);
         assert_eq!(archive_song_parts(Path::new("subsonic://5")), None);
-        assert!(is_remote_song(Path::new("subsonic://5")) && is_remote_song(&p) && !is_remote_song(Path::new("C:/a.flac")));
+        assert!(is_remote_song(Path::new("ytmusic://dQw4w9WgXcQ")) && !is_remote_song(Path::new("ytmusic://short")) && ytmusic_song_id(Path::new("ytmusic://dQw4w9WgXcQ")).as_deref() == Some("dQw4w9WgXcQ") && is_remote_song(Path::new("subsonic://5")) && is_remote_song(&p) && !is_remote_song(Path::new("C:/a.flac")));
         assert_eq!(archive_cover_id(&archive_cover_path("abc")), Some("abc".into()));
     }
 }

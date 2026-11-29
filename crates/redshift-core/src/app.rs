@@ -51,6 +51,8 @@ const THUMB_CACHE_BYTES: usize = 24 * 1024 * 1024;
 pub const SETTINGS_FILE: &str = "settings.json";
 mod archive;
 mod server;
+mod ytmusic;
+pub use ytmusic::{InstallState, TestStep, YtSong};
 pub use server::{ServerAlbumView, ServerArtistView, ServerPlaylistView, ServerSettings};
 
 const STATIONS_FILE: &str = "stations.json";
@@ -220,11 +222,14 @@ pub struct OnlineSettings {
     pub server: bool,
     /// Allow the Internet Archive screen: searching it and playing its files.
     pub archive: bool,
+    /// Allow the YouTube Music screen: browsing it and playing its songs (through yt-dlp). Off
+    /// until asked for: it goes against YouTube's terms and the audio is lossy.
+    pub ytmusic: bool,
 }
 
 impl Default for OnlineSettings {
     fn default() -> Self {
-        Self { enabled: false, lyrics: true, auto_lyrics: true, lyrics_provider: LyricsProvider::Auto, updates: true, radio: true, server: true, archive: true }
+        Self { enabled: false, lyrics: true, auto_lyrics: true, lyrics_provider: LyricsProvider::Auto, updates: true, radio: true, server: true, archive: true, ytmusic: false }
     }
 }
 
@@ -418,6 +423,7 @@ pub struct App {
     server: Mutex<server::ServerState>,
     /// The Internet Archive: the details of songs seen there and their covers.
     archive: Mutex<archive::ArchiveState>,
+    ytm: Mutex<ytmusic::YtmState>,
     /// Keeps the Discord profile line right; see [`crate::presence`].
     presence: Mutex<crate::presence::Runner>,
     /// The title, artist and album of the song on Discord, so the file is not read every second.
@@ -452,6 +458,7 @@ impl App {
         net.set_enabled(settings.online.enabled);
         let (server_state, server_config) = server::ServerState::load(&data_dir);
         let archive_state = archive::ArchiveState::load(&data_dir);
+        let ytm_state = ytmusic::YtmState::load(&data_dir);
         net.set_server(Some(&server_config));
         player_config.net = Some(net.clone());
         let saved_device = settings.device.clone();
@@ -508,11 +515,13 @@ impl App {
             net,
             server: Mutex::new(server_state),
             archive: Mutex::new(archive_state),
+            ytm: Mutex::new(ytm_state),
             presence: Mutex::new(crate::presence::Runner::default()),
             presence_meta: Mutex::new(None),
             presence_cover: Mutex::new(None),
             presence_played: AtomicBool::new(false),
         };
+        app.ytmusic_start();
         Ok((app, events))
     }
 
@@ -539,6 +548,7 @@ impl App {
         self.save_history(false)?;
         self.save_server_songs()?;
         self.save_archive_songs()?;
+        self.save_ytmusic_songs()?;
         if self.stats_dirty.swap(false, Ordering::AcqRel) {
             if let Err(e) = self.stats.lock().save() {
                 self.stats_dirty.store(true, Ordering::Release);
@@ -817,6 +827,7 @@ impl App {
     /// Changes the online switches. Turning the main one off stops all network traffic at once.
     pub fn set_online(&self, o: OnlineSettings) {
         self.net.set_enabled(o.enabled);
+        self.net.set_ytmusic_on(o.enabled && o.ytmusic);
         self.update(|s| s.online = o);
     }
 
@@ -1241,6 +1252,9 @@ impl App {
         if crate::util::server_song_id(path).is_some() {
             return Ok(self.server_meta(path));
         }
+        if crate::util::ytmusic_song_id(path).is_some() {
+            return Ok(self.ytmusic_meta(path));
+        }
         if crate::util::archive_song_parts(path).is_some() {
             return Ok(self.archive_meta(path));
         }
@@ -1570,6 +1584,9 @@ impl App {
         if crate::util::server_song_id(path).is_some() || crate::util::server_cover_id(path).is_some() {
             return self.server_cover_of(path, 1000);
         }
+        if crate::util::ytmusic_song_id(path).is_some() || crate::util::ytmusic_cover_token(path).is_some() {
+            return self.ytmusic_cover_of(path, 800);
+        }
         if crate::util::archive_song_parts(path).is_some() || crate::util::archive_cover_id(path).is_some() {
             return self.archive_cover_of(path);
         }
@@ -1602,6 +1619,9 @@ impl App {
     pub fn cover_sized(&self, path: &Path, max_px: u32) -> Option<Arc<Cover>> {
         if crate::util::server_song_id(path).is_some() || crate::util::server_cover_id(path).is_some() {
             return self.server_cover_of(path, max_px.clamp(32, 1000));
+        }
+        if crate::util::ytmusic_song_id(path).is_some() || crate::util::ytmusic_cover_token(path).is_some() {
+            return self.ytmusic_cover_of(path, max_px);
         }
         if crate::util::archive_song_parts(path).is_some() || crate::util::archive_cover_id(path).is_some() {
             return self.archive_cover_of(path);

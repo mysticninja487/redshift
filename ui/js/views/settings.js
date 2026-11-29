@@ -3,7 +3,7 @@
 
 import { api, pickFile, pickSave } from '../api.js';
 import { promptText } from '../ui/dialog.js';
-import { on } from '../bus.js';
+import { emit, on } from '../bus.js';
 import { refreshServer } from '../server.js';
 import { act, refreshPlayer, refreshSettings, refreshStats, setView } from '../controller.js';
 import { ACTIONS, captureKeys, comboFor, comboFromEvent, prettyCombo, setCombo } from '../keys.js';
@@ -15,7 +15,7 @@ import { state } from '../state.js';
 import { tokens } from '../theme.js';
 import * as Col from '../color.js';
 import { ago, clear, clone, getPath, h, toast } from '../util.js';
-import { askToGoOnline, checkForUpdates, online, openUpdateDialog, setOnline, updateStatus } from '../online.js';
+import { askToEnableYoutube, askToGoOnline, checkForUpdates, online, openUpdateDialog, setOnline, updateStatus } from '../online.js';
 import { changedKeys } from './changes.js';
 import { VIZ, getViz, vizOptions } from '../viz/index.js';
 import { mountViz } from '../viz/engine.js';
@@ -526,6 +526,55 @@ export function mountSettings(root) {
     loadLog();
 
 
+    // ---- YouTube Music: the switch, the two helper programs, and a way to check it all works ----
+    const ytStatus = h('p', { class: 'hint set-status' });
+    const ytTest = h('div', { class: 'yt-test' });
+    const ytBar = h('div', { class: 'yt-progress', hidden: true }, h('i'));
+    let ytPoll = 0;
+    const mb = (n) => `${(n / 1048576).toFixed(1)} MB`;
+    const ytInstallBtn = button('Download helpers', async () => { try { await api.ytmusicInstall(); } catch (e) { toast(String(e?.message ?? e), 'error'); } pollYt(); }, { cls: 'primary' });
+    const ytTestBtn = button('Test YouTube Music', async () => {
+      ytTestBtn.disabled = true; ytTest.replaceChildren(h('p', { class: 'hint' }, 'Testing… this asks YouTube Music for a song and plays a few seconds of its audio in memory.'));
+      try {
+        const steps = await api.ytmusicTest();
+        ytTest.replaceChildren(...steps.map((t) => h('div', { class: `yt-step ${t.ok ? 'is-ok' : 'is-bad'}` }, icon(t.ok ? 'check' : 'close', 14), h('span', { class: 'yt-step-name' }, t.name), h('span', { class: 'yt-step-detail', translate: 'no' }, t.detail))));
+      } catch (e) { ytTest.replaceChildren(h('p', { class: 'rd-note is-error' }, String(e?.message ?? e))); }
+      ytTestBtn.disabled = false; loadLog();
+    });
+    const ytDiagBtn = button('Save a diagnostic file', async () => {
+      try { const path = await api.ytmusicSaveDiagnostic(); toast('Saved. It is in the Redshift data folder.'); ytStatus.textContent = `Saved ${path}`; } catch (e) { toast(String(e?.message ?? e), 'error'); }
+    });
+    const ytClearBtn = button('Forget remembered songs', async () => { await api.ytmusicClearCache(); toast('Cleared'); });
+    async function pollYt() {
+      clearTimeout(ytPoll);
+      let st = null;
+      try { st = await api.ytmusicInstallState(); } catch { /* the line stays as it was */ }
+      if (!st || !ytStatus.isConnected) return;
+      const t = st.status ?? await api.ytmusicTools().catch(() => null);
+      ytBar.hidden = !st.running;
+      if (st.running && st.total) ytBar.firstChild.style.width = `${Math.min(100, Math.round((st.done / st.total) * 100))}%`;
+      ytStatus.textContent = st.running ? `${st.step}${st.total ? ` (${mb(st.done)} of ${mb(st.total)})` : ''}`
+        : st.error ? `Could not download: ${st.error}`
+        : t?.ytdlp_version && t?.deno_version ? `Ready: yt-dlp ${t.ytdlp_version}, Deno ${t.deno_version}. Kept in ${t.folder}.`
+        : 'The helpers are not downloaded yet.';
+      ytInstallBtn.disabled = st.running;
+      ytInstallBtn.lastChild.textContent = t?.ytdlp_version ? 'Update helpers' : 'Download helpers';
+      if (st.running) ytPoll = setTimeout(pollYt, 400); else emit('ytmusic-tools');
+    }
+    if (o.ytmusic) pollYt();
+    const youtubeGroup = group('YouTube Music',
+      row('YouTube Music', toggle({ label: 'YouTube Music', value: !!o.ytmusic, onChange: async (v) => {
+        if (v && !await askToEnableYoutube()) { render(); return; }
+        if (!v) await setOnline({ ytmusic: false });
+        render();
+      } }), { hint: 'Browse YouTube Music and play its songs as a stream, nothing is saved. It sends music.youtube.com what you search and open, and googlevideo.com a request for the audio, plus your IP address and the name and version of this app, as with any website. No account, sign-in or cookie of yours is used. It goes against YouTube’s terms of service, the audio is lossy (about 128 kbit/s AAC) and it can stop working when YouTube changes something.' }),
+      o.ytmusic ? [
+        h('p', { class: 'hint' }, 'Playing needs two helper programs that Redshift downloads for you: yt-dlp (finds a song’s audio address) and Deno (lets it solve YouTube’s checks). They come from their GitHub release pages (github.com), are checked against the checksums published there, are kept in this app’s data folder and are never run on anything but YouTube Music requests.'),
+        h('div', { class: 'set-row set-actions' }, ytInstallBtn, ytTestBtn, ytDiagBtn, ytClearBtn),
+        ytBar, ytStatus, ytTest,
+        h('p', { class: 'hint' }, 'If something does not work, press Test YouTube Music: it says which step fails. Save a diagnostic file writes the last replies Redshift got (no account details, there are none) so the problem can be fixed.'),
+      ] : null);
+
     return h('div', { class: 'set-page' },
       group('Online features',
         row('Go online', master, { hint: 'Off by default. While this is off, Redshift sends nothing over the internet, and everything below is switched off.' }),
@@ -538,6 +587,7 @@ export function mountSettings(root) {
           flag('archive', 'Internet Archive', 'Lets the Archive screen search archive.org, which is sent your search words, and play its audio (Redshift streams the files from archive.org and its download servers, nothing else). Choose Lossless only there to see just FLAC, WAV and Apple Lossless. Nothing about your library is sent.'),
           h('p', { class: 'hint' }, 'The Archive is a free public library: live concert recordings, netlabel releases and public-domain audio. Some items can be taken down or restricted, and those cannot be played.'),
           h('div', { class: 'set-row set-actions' }, button('Visit the Live Music Archive', () => act(api.openProjectPage('https://archive.org/details/etree'))))),
+        youtubeGroup,
         group('Lyrics',
           flag('lyrics', 'Look up lyrics online', 'Finds lyrics at BetterLyrics (api.betterlyrics.org) and LRCLIB (lrclib.net), two free community services. They are sent the song\u2019s title, artist, album and length in seconds, plus your IP address and the name and version of this app, as with any website.'),
           row('Lyrics service', segmented({ label: 'Lyrics service', options: [{ value: 'auto', label: 'Automatic' }, { value: 'better_lyrics', label: 'BetterLyrics' }, { value: 'lrclib', label: 'LRCLIB' }], value: o.lyrics_provider, onChange: (v) => setOnline({ lyrics_provider: v }) }),
@@ -545,7 +595,7 @@ export function mountSettings(root) {
           flag('auto_lyrics', 'Find missing lyrics automatically', 'When a song has no lyrics of its own, look for them as the song starts. Off, a Find lyrics online button appears instead. Found lyrics are only shown; nothing is saved unless you press Save to tags or Save as .lrc.'),
           h('div', { class: 'set-row set-actions' }, h('span', { class: 'hint' }, 'Word-by-word lyrics come from BetterLyrics, made by boidushya.'), button('Visit the BetterLyrics site', () => act(api.openProjectPage('https://better-lyrics.boidu.dev'))))),
         group('Updates',
-          flag('updates', 'Check for updates at startup', 'Asks api.github.com for the newest release when Redshift starts and every few hours after, sending only the name and version of this app. If there is one, you are asked whether to install it. Nothing is downloaded or installed unless you press Update now, and then only the release file from this project\u2019s GitHub page (github.com), checked against the checksum GitHub lists for it.'),
+          flag('updates', 'Check for updates at startup', 'Asks api.github.com (or, when GitHub is limiting requests, this project\u2019s public release feed on github.com) for the newest release when Redshift starts and every few hours after, sending only the name and version of this app. If there is one, you are asked whether to install it. Nothing is downloaded or installed unless you press Update now, and then only the release file from this project\u2019s GitHub page (github.com), checked against the checksum GitHub lists for it.'),
           h('div', { class: 'set-row set-actions' }, button('Check now', async () => { const p = checkForUpdates(true); paintStatus(); await p; paintStatus(); loadLog(); }), updateBtn, releaseBtn),
           status)),
       group('Discord cover art',

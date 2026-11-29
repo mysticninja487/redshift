@@ -31,6 +31,9 @@ pub mod ranged;
 pub mod remote_playlist;
 pub mod subsonic;
 pub mod updates;
+pub mod ytdlp;
+pub mod ytm_parse;
+pub mod ytmusic;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -217,6 +220,8 @@ pub struct Net {
     archive_base: parking_lot::RwLock<String>,
     /// Recent Archive answers, so going back to a list or an item costs nothing.
     archive_cache: parking_lot::Mutex<archive::Recent>,
+    /// YouTube Music: the switch, the tools, remembered audio addresses.
+    ytm: ytmusic::State,
     salt_counter: AtomicU64,
     enabled: AtomicBool,
     /// Lets streams come from this computer (tests); never on in the app.
@@ -291,6 +296,7 @@ impl Net {
             server: parking_lot::RwLock::new(None),
             archive_base: parking_lot::RwLock::new(archive::OFFICIAL_BASE.to_string()),
             archive_cache: parking_lot::Mutex::new(archive::Recent::default()),
+            ytm: ytmusic::State::default(),
             salt_counter: AtomicU64::new(0),
             enabled: AtomicBool::new(false),
             allow_local: AtomicBool::new(false),
@@ -458,7 +464,7 @@ impl Net {
                 if matches!(status, 301 | 302 | 307 | 308) {
                     let loc = resp.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_string).ok_or_else(|| Error::Network("redirect without a target".into()))?;
                     redirects += 1;
-                    if redirects > MAX_REDIRECTS {
+                    if redirects > STREAM_REDIRECTS {
                         return Err(Error::Network("too many redirects".into()));
                     }
                     current = loc;

@@ -14,6 +14,9 @@ pub fn origin_of(path: &std::path::Path) -> Option<Origin> {
     if let Some(id) = crate::util::server_song_id(path) {
         return Some(Origin::Server(id));
     }
+    if let Some(id) = crate::util::ytmusic_song_id(path) {
+        return Some(Origin::YouTube(id));
+    }
     crate::util::archive_song_parts(path).map(|(identifier, file)| Origin::Archive { identifier, file })
 }
 

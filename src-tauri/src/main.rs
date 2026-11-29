@@ -848,6 +848,62 @@ fn archive_play(state: State<AppState>, paths: Vec<String>, start: usize) -> Cmd
     state.0.archive_play(&paths, start).map_err(err)
 }
 #[tauri::command]
+async fn ytmusic_search(state: State<'_, AppState>, query: String, filter: Option<String>) -> CmdResult<redshift_core::net::ytm_parse::YtPage> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_search(&query, filter.as_deref())).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn ytmusic_page(state: State<'_, AppState>, id: String, params: Option<String>) -> CmdResult<redshift_core::net::ytm_parse::YtPage> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_page(&id, params.as_deref())).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn ytmusic_more(state: State<'_, AppState>, token: String) -> CmdResult<(Vec<redshift_core::net::ytm_parse::YtSection>, Option<String>)> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_more(&token)).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn ytmusic_watch(state: State<'_, AppState>, video_id: Option<String>, playlist_id: Option<String>, radio: bool) -> CmdResult<redshift_core::net::ytmusic::WatchQueue> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_watch(video_id.as_deref(), playlist_id.as_deref(), radio)).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn ytmusic_page_songs(state: State<'_, AppState>, id: String, params: Option<String>) -> CmdResult<Vec<redshift_core::net::ytm_parse::YtItem>> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_page_songs(&id, params.as_deref())).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+fn ytmusic_play(state: State<AppState>, ids: Vec<String>, start: usize) -> CmdResult<()> {
+    state.0.ytmusic_play(&ids, start).map_err(err)
+}
+#[tauri::command]
+async fn ytmusic_tools(state: State<'_, AppState>) -> CmdResult<redshift_core::net::ytdlp::ToolStatus> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_tools()).await.map_err(err)
+}
+#[tauri::command]
+fn ytmusic_install(state: State<AppState>) -> CmdResult<()> {
+    state.0.ytmusic_install().map_err(err)
+}
+#[tauri::command]
+fn ytmusic_install_state(state: State<AppState>) -> redshift_core::app::InstallState {
+    state.0.ytmusic_install_state()
+}
+#[tauri::command]
+async fn ytmusic_test(state: State<'_, AppState>) -> CmdResult<Vec<redshift_core::app::TestStep>> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_test()).await.map_err(err)
+}
+#[tauri::command]
+async fn ytmusic_save_diagnostic(state: State<'_, AppState>) -> CmdResult<String> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_save_diagnostic()).await.map_err(err)?.map(|p| p.to_string_lossy().into_owned()).map_err(err)
+}
+#[tauri::command]
+fn ytmusic_clear_cache(state: State<AppState>) {
+    state.0.ytmusic_clear_cache()
+}
+#[tauri::command]
 async fn server_search(state: State<'_, AppState>, query: String) -> CmdResult<redshift_core::net::subsonic::ServerSearch> {
     let core = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || core.server_search(&query)).await.map_err(err)?.map_err(err)
@@ -1282,7 +1338,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
+            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_save_diagnostic, ytmusic_clear_cache, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
             queue_append, queue_play_next, queue_remove, queue_move, queue_clear, player_state, queue_view,
             get_settings, set_volume, set_muted, set_shuffle, set_repeat, set_crossfade_secs, set_rate, set_replaygain, set_exclusive, set_bit_perfect,
             output_devices, set_output_device,

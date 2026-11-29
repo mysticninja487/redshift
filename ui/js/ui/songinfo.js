@@ -72,7 +72,7 @@ export function infoSections(info) {
       ['Favourite', info.favourite ? 'Yes' : 'No'],
     ] : []],
     ['File', [
-      ['Location', isServerPath(m.path) ? 'Streamed from your server' : m.path],
+      ['Location', isServerPath(m.path) ? (/^ytmusic:/i.test(m.path) ? 'Streamed from YouTube Music' : /^archive:/i.test(m.path) ? 'Streamed from the Internet Archive' : 'Streamed from your server') : m.path],
       ['Size', bytes(m.size)],
       ['Modified', m.modified ? day(m.modified) : ''],
       ['Added to library', info.in_library && m.added ? day(m.added) : info.in_library ? '' : 'Not in your library'],

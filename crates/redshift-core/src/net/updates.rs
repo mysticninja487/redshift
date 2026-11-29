@@ -122,10 +122,25 @@ pub fn releases_page() -> String {
 }
 
 pub fn check(net: &Net, current: &str, force: bool) -> Result<UpdateInfo> {
-    check_at(net, BASE, current, force)
+    check_with(net, BASE, WEB, current, force)
 }
 
+const WEB: &str = "https://github.com";
+
 pub(crate) fn check_at(net: &Net, base: &str, current: &str, force: bool) -> Result<UpdateInfo> {
+    check_with(net, base, base, current, force)
+}
+
+/// Asks the API first; when GitHub limits it (anonymous requests are limited per address, and
+/// shared addresses use the allowance up), reads the project's public release feed instead.
+pub(crate) fn check_with(net: &Net, base: &str, web: &str, current: &str, force: bool) -> Result<UpdateInfo> {
+    match check_api(net, base, current, force) {
+        Err(Error::Network(m)) if m.contains("limiting requests") => check_feed(net, web, current, force).map_err(|_| Error::Network(m)),
+        other => other,
+    }
+}
+
+fn check_api(net: &Net, base: &str, current: &str, force: bool) -> Result<UpdateInfo> {
     let url = format!("{base}/repos/{REPO}/releases/latest");
     let req = Request::new(&url, "Update check").cached_for(if force { Duration::ZERO } else { TTL });
     let r = net.get(&req)?;
@@ -148,6 +163,95 @@ pub(crate) fn check_at(net: &Net, base: &str, current: &str, force: bool) -> Res
         403 | 429 => Err(Error::Network("GitHub is limiting requests right now; try again later".into())),
         s => Err(Error::Network(format!("GitHub answered {s}"))),
     }
+}
+
+// ---- the public release feed (used when the API is limiting requests) ----
+
+fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let a = s.find(open)? + open.len();
+    let b = s[a..].find(close)? + a;
+    Some(&s[a..b])
+}
+
+fn unescape(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&amp;", "&")
+}
+
+/// The text of a little HTML: tags dropped, list items and paragraph ends become line breaks.
+fn html_text(html: &str) -> String {
+    let (mut out, mut tag) = (String::new(), String::new());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => { in_tag = true; tag.clear(); }
+            '>' if in_tag => {
+                in_tag = false;
+                let t = tag.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                if matches!(t.as_str(), "br" | "p" | "li" | "h1" | "h2" | "h3" | "ul" | "div") && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            _ if in_tag => tag.push(c),
+            _ => out.push(c),
+        }
+    }
+    unescape(&out).lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+fn safe_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() < 40 && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// The newest release from `releases.atom`, with files only when the page that lists them also
+/// states a SHA-256 for them (a file that cannot be checked is not offered, only the release page).
+fn check_feed(net: &Net, web: &str, current: &str, force: bool) -> Result<UpdateInfo> {
+    let ttl = if force { Duration::ZERO } else { TTL };
+    let r = net.get(&Request::new(&format!("{web}/{REPO}/releases.atom"), "Update check (release feed)").cached_for(ttl))?;
+    if r.status != 200 {
+        return Err(Error::Network(format!("GitHub answered {}", r.status)));
+    }
+    let none = || UpdateInfo { current: current.to_string(), latest: None, newer: false, url: releases_page(), notes: String::new(), asset: None, installer: None, portable: None };
+    let Some(entry) = between(&r.body, "<entry>", "</entry>") else { return Ok(none()) };
+    let page = format!("https://github.com/{REPO}/releases/tag/");
+    let href = entry.split("<link").skip(1).filter_map(|l| between(l, "href=\"", "\"")).map(unescape).find(|h| h.starts_with(&page));
+    let Some(href) = href else { return Ok(none()) };
+    let tag = href[page.len()..].to_string();
+    if !safe_tag(&tag) {
+        return Ok(none());
+    }
+    let latest = tag.trim_start_matches(['v', 'V']).to_string();
+    let notes: String = between(entry, "<content", "</content>").and_then(|c| c.split_once('>').map(|(_, t)| t)).map(|t| html_text(&unescape(t))).unwrap_or_default().chars().take(1500).collect();
+    let newer = compare_versions(&latest, current) == Ordering::Greater;
+    let (mut installer, mut portable) = (None, None);
+    if newer {
+        if let Ok(a) = net.get(&Request::new(&format!("{web}/{REPO}/releases/expanded_assets/{tag}"), "Update check (release files)").cached_for(ttl)) {
+            if a.status == 200 {
+                (installer, portable) = feed_assets(&a.body);
+            }
+        }
+    }
+    Ok(UpdateInfo { current: current.to_string(), newer, latest: Some(latest), url: href, notes, asset: None, installer, portable })
+}
+
+/// Files listed on a release's "expanded assets" page, with the digest the page shows for each.
+fn feed_assets(html: &str) -> (Option<UpdateAsset>, Option<UpdateAsset>) {
+    let marker = format!("/{REPO}/releases/download/");
+    let mut found: Vec<UpdateAsset> = Vec::new();
+    let starts: Vec<usize> = html.match_indices(marker.as_str()).map(|(i, _)| i).collect();
+    for (n, &i) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(html.len());
+        let path_end = html[i..].find(['"', '\'', ' ', '<']).map_or(html.len(), |e| i + e);
+        let url = format!("https://github.com{}", unescape(&html[i..path_end]));
+        let name = url.rsplit('/').next().unwrap_or("").to_string();
+        let sha = html[path_end..end].find("sha256:").and_then(|k| html[path_end + k + 7..].get(..64)).filter(|h| h.chars().all(|c| c.is_ascii_hexdigit())).map(str::to_ascii_lowercase);
+        let lower = name.to_ascii_lowercase();
+        let kind = if lower.ends_with("setup.exe") { "installer" } else if lower.contains("portable") && lower.ends_with(".exe") { "portable" } else { continue };
+        if is_release_download(&url) && sha.is_some() && !found.iter().any(|f| f.kind == kind) {
+            found.push(UpdateAsset { name, url, size: 0, sha256: sha, kind: kind.into() });
+        }
+    }
+    let take = |k: &str| found.iter().find(|f| f.kind == k).cloned();
+    (take("installer"), take("portable"))
 }
 
 #[cfg(test)]
@@ -242,5 +346,41 @@ mod tests {
         assert!(check_at(&n, &s.base, "0.6.0", true).is_err());
         let s = start(vec![reply(200, "<html>")]);
         assert!(check_at(&n, &s.base, "0.6.0", true).is_err());
+    }
+
+    #[test]
+    fn a_limited_api_falls_back_to_the_release_feed() {
+        let d = tempfile::tempdir().unwrap();
+        let hash = "b".repeat(64);
+        let atom = r#"<?xml version="1.0"?><feed><entry><link rel="alternate" type="text/html" href="https://github.com/mysticninja487/redshift/releases/tag/v0.7.6"/><title>Redshift 0.7.6</title><content type="html">&lt;p&gt;Feature: YouTube Music.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Fix: update check&lt;/li&gt;&lt;/ul&gt;</content></entry><entry><link rel="alternate" href="https://github.com/mysticninja487/redshift/releases/tag/v0.7.5"/></entry></feed>"#;
+        let assets = format!(r#"<li><a href="/mysticninja487/redshift/releases/download/v0.7.6/Redshift_0.7.6_x64-setup.exe">Redshift_0.7.6_x64-setup.exe</a><span>sha256:{hash}</span></li>
+            <li><a href="/mysticninja487/redshift/releases/download/v0.7.6/Redshift-portable.exe">Redshift-portable.exe</a></li>"#);
+        let s = start(vec![reply(403, "rate limited"), reply(200, atom), reply(200, &assets)]);
+        let u = check_at(&net(d.path()), &s.base, "0.7.5", true).unwrap();
+        assert_eq!((u.latest.as_deref(), u.newer), (Some("0.7.6"), true));
+        assert!(u.url.ends_with("/releases/tag/v0.7.6"));
+        assert_eq!(u.notes, "Feature: YouTube Music.\nFix: update check");
+        let i = u.installer.unwrap();
+        assert_eq!((i.name.as_str(), i.sha256.as_deref()), ("Redshift_0.7.6_x64-setup.exe", Some(hash.as_str())));
+        assert!(u.portable.is_none(), "a file with no stated checksum is not offered");
+        let reqs = s.requests.lock();
+        assert!(reqs[1].starts_with("GET /mysticninja487/redshift/releases.atom "));
+        assert!(reqs[2].starts_with("GET /mysticninja487/redshift/releases/expanded_assets/v0.7.6 "));
+    }
+
+    #[test]
+    fn when_the_feed_fails_too_the_limit_is_what_is_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let s = start(vec![reply(403, "slow down"), reply(404, "gone")]);
+        let e = check_at(&net(d.path()), &s.base, "0.7.5", true).unwrap_err().to_string();
+        assert!(e.contains("limiting requests"), "{e}");
+    }
+
+    #[test]
+    fn feed_entries_with_foreign_links_or_odd_tags_are_ignored() {
+        let d = tempfile::tempdir().unwrap();
+        let atom = r#"<feed><entry><link rel="alternate" href="https://evil.example/releases/tag/v9.9.9"/></entry></feed>"#;
+        let s = start(vec![reply(403, "x"), reply(200, atom)]);
+        assert!(!check_at(&net(d.path()), &s.base, "0.7.5", true).unwrap().newer);
     }
 }

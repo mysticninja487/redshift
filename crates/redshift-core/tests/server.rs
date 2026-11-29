@@ -25,6 +25,11 @@ struct Server {
 /// Serves `audio` at `/rest/stream` with Range support. (The login is not checked here; the
 /// library's own tests cover that.)
 fn server(audio: Vec<u8>, content_type: &'static str) -> Server {
+    server_failing_first(audio, content_type, 0)
+}
+
+/// The same, but the first `fail_first` requests are answered with 403 (an expired address).
+fn server_failing_first(audio: Vec<u8>, content_type: &'static str, fail_first: usize) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let ranges = Arc::new(Mutex::new(Vec::new()));
@@ -44,7 +49,11 @@ fn server(audio: Vec<u8>, content_type: &'static str) -> Server {
                         Ok(n) => data.extend_from_slice(&buf[..n]),
                     }
                 }
-                h.fetch_add(1, Ordering::SeqCst);
+                let n = h.fetch_add(1, Ordering::SeqCst);
+                if n < fail_first {
+                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
                 let text = String::from_utf8_lossy(&data).to_string();
                 let range = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string));
                 let total = audio.len();
@@ -187,4 +196,81 @@ fn nothing_is_fetched_from_the_archive_while_online_features_are_off() {
     }
     assert!(r.seen.iter().any(|e| matches!(e, PlayerEvent::Error { .. })), "an error is reported");
     assert_eq!(s.hits.load(Ordering::SeqCst), 0, "no connection was made");
+}
+
+/// A stand-in for yt-dlp that prints the details of a song whose audio is at `stream`, and notes
+/// each time it is run.
+#[cfg(unix)]
+fn fake_ytdlp(dir: &std::path::Path, stream: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        "#!/bin/sh\necho run >> '{}'\necho '{{\"url\": \"{stream}/videoplayback?expire=4102444800\", \"ext\": \"m4a\", \"acodec\": \"mp4a.40.2\", \"http_headers\": {{\"User-Agent\": \"Fake/1\"}}}}'\n",
+        dir.join("runs.txt").display()
+    );
+    let p = dir.join("yt-dlp");
+    std::fs::write(&p, script).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[cfg(unix)]
+fn youtube_rig(base: &str, dir: &std::path::Path, on: bool) -> Rig {
+    let net = Arc::new(Net::new(dir.join("cache"), "Redshift-test/0.0", &[]));
+    net.set_enabled(true);
+    net.set_ytmusic_on(on);
+    net.set_ytmusic_base_for_tests(base);
+    net.set_ytmusic_tools(Some(fake_ytdlp(dir, base)), None, None);
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    let (player, events) = Player::new(PlayerConfig { net: Some(net), device: None, exclusive: false, offline: Some(OfflineConfig { sample_rate: 48_000, sink, speed: 4.0 }) }).unwrap();
+    Rig { player, events, seen: Vec::new() }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_youtube_music_song_plays_streamed_with_a_length_and_seeks() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4");
+    let mut r = youtube_rig(&s.base, dir.path(), true);
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
+    r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
+    let cur = r.player.current_track().unwrap();
+    assert_eq!(cur.source_rate, 44_100);
+    assert!(cur.duration_secs.is_some_and(|d| d > 0.5), "{cur:?}");
+    assert!(r.player.state().live.is_none());
+    r.player.pause();
+    r.wait("pause", |p| p.status() == Status::Paused);
+    r.player.seek(0.5);
+    r.wait("the seek", |p| (p.position_secs() - 0.5).abs() < 0.1);
+    assert!(!s.ranges.lock().is_empty(), "it was streamed in ranges, not saved");
+    assert_eq!(std::fs::read_to_string(dir.path().join("runs.txt")).unwrap().lines().count(), 1, "the address was found once and reused");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_expired_youtube_address_is_replaced_once_and_playback_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server_failing_first(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4", 1);
+    let mut r = youtube_rig(&s.base, dir.path(), true);
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
+    r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
+    assert_eq!(std::fs::read_to_string(dir.path().join("runs.txt")).unwrap().lines().count(), 2, "a refused address was looked up again");
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_asked_for_while_youtube_music_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4");
+    let mut r = youtube_rig(&s.base, dir.path(), false);
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && !r.seen.iter().any(|e| matches!(e, PlayerEvent::Error { .. })) {
+        while let Ok(e) = r.events.try_recv() {
+            r.seen.push(e);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(r.seen.iter().any(|e| matches!(e, PlayerEvent::Error { .. })));
+    assert_eq!(s.hits.load(Ordering::SeqCst), 0, "no connection was made");
+    assert!(!dir.path().join("runs.txt").exists(), "yt-dlp was not run");
 }

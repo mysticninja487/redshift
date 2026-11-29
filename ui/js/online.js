@@ -9,7 +9,7 @@ import { state } from './state.js';
 import { confirmDialog } from './ui/dialog.js';
 import { laterVersion, showUpdateDialog } from './ui/updatedialog.js';
 
-export const ONLINE_DEFAULTS = { enabled: false, radio: true, server: true, archive: true, lyrics: true, auto_lyrics: true, lyrics_provider: 'auto', updates: true };
+export const ONLINE_DEFAULTS = { enabled: false, radio: true, server: true, archive: true, ytmusic: false, lyrics: true, auto_lyrics: true, lyrics_provider: 'auto', updates: true };
 
 /** The online switches as saved (the main one is off until the user turns it on). */
 export const online = () => ({ ...ONLINE_DEFAULTS, ...(state.settings?.online ?? {}) });
@@ -30,6 +30,20 @@ export async function askToGoOnline() {
     { ok: 'Turn on', danger: false });
   if (!ok) return false;
   await setOnline({ enabled: true });
+  return true;
+}
+
+/**
+ * The first-time notice for YouTube Music: what it sends, where, and that it goes against YouTube's terms.
+ * Resolves to true once YouTube Music (and the main switch) are on.
+ */
+export async function askToEnableYoutube() {
+  if (online().enabled && online().ytmusic) return true;
+  const ok = await confirmDialog('Turn on YouTube Music?',
+    'Redshift will browse YouTube Music itself, the way its website does, and play songs by streaming them (nothing is saved). It sends music.youtube.com what you search and open, and googlevideo.com a request for the audio. To find a song\u2019s audio address it uses two helper programs, yt-dlp and Deno, which you download from Settings > Online (from GitHub, checked against their published checksums). Redshift does not sign in and uses none of your accounts or cookies. Please know that this goes against YouTube\u2019s terms of service, that the audio is lossy (about 128 kbit/s AAC) and that it can stop working when YouTube changes something. Nothing about your own library is sent.',
+    { ok: 'Turn on', danger: false });
+  if (!ok) return false;
+  await setOnline({ enabled: true, ytmusic: true });
   return true;
 }
 

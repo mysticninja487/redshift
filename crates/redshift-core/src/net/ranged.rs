@@ -48,6 +48,8 @@ pub enum Origin {
     Server(String),
     /// A file in an Internet Archive item.
     Archive { identifier: String, file: String },
+    /// A YouTube Music song, by its video id; its audio address comes from yt-dlp.
+    YouTube(String),
 }
 
 impl Origin {
@@ -56,6 +58,7 @@ impl Origin {
         let raw = match self {
             Origin::Server(id) => format!("s-{id}"),
             Origin::Archive { identifier, file } => format!("a-{identifier}-{file}"),
+            Origin::YouTube(id) => format!("y-{id}"),
         };
         raw.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
     }
@@ -65,6 +68,7 @@ impl Origin {
         match self {
             Origin::Archive { file, .. } => file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default(),
             Origin::Server(_) => String::new(),
+            Origin::YouTube(_) => "m4a".to_string(),
         }
     }
 
@@ -79,6 +83,7 @@ impl Origin {
                 let url = net.archive_stream_url(identifier, file)?;
                 net.archive_open(&url, "audio/*, */*", range, "Internet Archive: song", log)
             }
+            Origin::YouTube(id) => net.ytm_stream_open(id, range, log),
         }
     }
 
@@ -86,6 +91,7 @@ impl Origin {
         match self {
             Origin::Server(_) => "the server",
             Origin::Archive { .. } => "the Internet Archive",
+            Origin::YouTube(_) => "YouTube",
         }
     }
 }
@@ -272,10 +278,12 @@ impl RangedReader {
             401 | 403 => Err(Error::Network(match origin {
                 Origin::Server(_) => "the server refused the login".to_string(),
                 Origin::Archive { .. } => "the Internet Archive does not let this file be played (it may be restricted)".to_string(),
+                Origin::YouTube(_) => "YouTube refused to send this song, even with a fresh address. Try Update in Settings > Online > YouTube Music".to_string(),
             })),
             404 => Err(Error::Network(match origin {
                 Origin::Server(_) => "the server does not have that song any more".to_string(),
                 Origin::Archive { .. } => "the Internet Archive does not have that file any more".to_string(),
+                Origin::YouTube(_) => "YouTube no longer has that song".to_string(),
             })),
             s => Err(Error::Network(format!("{who} answered {s}"))),
         }

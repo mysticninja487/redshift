@@ -23,7 +23,7 @@ import { icon } from './ui/icons.js';
 
 // The top bar has five places; the online sources are sub-tabs of Online.
 const NAV = [['now', 'Now playing', 'record'], ['library', 'Local', 'library'], ['online', 'Online', 'globe'], ['stats', 'Stats', 'stats'], ['settings', 'Settings', 'settings']];
-const ONLINE = [['radio', 'Radio', 'radio'], ['server', 'Your server', 'server'], ['archive', 'Internet Archive', 'archive']];
+const ONLINE = [['radio', 'Radio', 'radio'], ['server', 'Your server', 'server'], ['archive', 'Internet Archive', 'archive'], ['ytmusic', 'YouTube Music', 'ytmusic']];
 const isOnlineView = (v) => ONLINE.some(([id]) => id === v);
 const LAST_ONLINE_KEY = 'redshift.online.tab';
 /** Online opens on the source that was used last. */
@@ -112,14 +112,15 @@ function buildViews(app) {
   const radio = h('div', { id: 'radio', class: 'view', hidden: true });
   const server = h('div', { id: 'server', class: 'view', hidden: true });
   const archive = h('div', { id: 'archive', class: 'view', hidden: true });
+  const ytmusic = h('div', { id: 'ytmusic', class: 'view', hidden: true });
   const stats = h('div', { id: 'stats', class: 'view', hidden: true });
   const settings = h('div', { id: 'settings', class: 'view', hidden: true });
-  for (const [id, el] of [['radio', radio], ['server', server], ['archive', archive]]) el.append(onlineTabs(id));
-  const main = h('main', { class: 'views' }, now, library, radio, server, archive, stats, settings);
+  for (const [id, el] of [['radio', radio], ['server', server], ['archive', archive], ['ytmusic', ytmusic]]) el.append(onlineTabs(id));
+  const main = h('main', { class: 'views' }, now, library, radio, server, archive, ytmusic, stats, settings);
   app.append(main);
   mountLayout(now);
   const mounted = {};
-  const loaders = { archive: () => import('./views/archive.js').then((m) => m.mountArchive(archive)), server: () => import('./views/server.js').then((m) => m.mountServer(server)), radio: () => import('./views/radio.js').then((m) => m.mountRadio(radio)), library: () => import('./views/library.js').then((m) => m.mountLibrary(library)), stats: () => import('./views/stats.js').then((m) => m.mountStats(stats)), settings: () => import('./views/settings.js').then((m) => m.mountSettings(settings)) };
+  const loaders = { ytmusic: () => import('./views/ytmusic.js').then((m) => m.mountYtmusic(ytmusic)), archive: () => import('./views/archive.js').then((m) => m.mountArchive(archive)), server: () => import('./views/server.js').then((m) => m.mountServer(server)), radio: () => import('./views/radio.js').then((m) => m.mountRadio(radio)), library: () => import('./views/library.js').then((m) => m.mountLibrary(library)), stats: () => import('./views/stats.js').then((m) => m.mountStats(stats)), settings: () => import('./views/settings.js').then((m) => m.mountSettings(settings)) };
   // On a wide window Settings sits beside the live Now Playing view, so a change can be seen as it is made.
   // On a narrow one it fills the window, and "Hold to compare" shows Now Playing for as long as it is held.
   const SPLIT_MIN = 1020;
@@ -130,7 +131,7 @@ function buildViews(app) {
     root.dataset.view = split || peek ? 'now' : v;
     root.dataset.split = String(split);
     root.dataset.compare = String(isComparing());
-    now.hidden = !(v === 'now' || split || peek); library.hidden = v !== 'library'; radio.hidden = v !== 'radio'; server.hidden = v !== 'server'; archive.hidden = v !== 'archive'; stats.hidden = v !== 'stats'; settings.hidden = v !== 'settings';
+    now.hidden = !(v === 'now' || split || peek); library.hidden = v !== 'library'; radio.hidden = v !== 'radio'; server.hidden = v !== 'server'; archive.hidden = v !== 'archive'; ytmusic.hidden = v !== 'ytmusic'; stats.hidden = v !== 'stats'; settings.hidden = v !== 'settings';
     if (v !== 'now' && !mounted[v]) {
       mounted[v] = true;
       try { mounted[v] = await loaders[v](); } catch (e) { console.error(e); toast(`Could not open ${v}`, 'error'); mounted[v] = false; }
@@ -138,6 +139,7 @@ function buildViews(app) {
     else if (v === 'radio') mounted.radio?.reload?.();
     else if (v === 'server') mounted.server?.reload?.();
     else if (v === 'archive') mounted.archive?.reload?.();
+    else if (v === 'ytmusic') mounted.ytmusic?.reload?.();
   };
   on('view', show);
   on('compare', () => show(state.view));

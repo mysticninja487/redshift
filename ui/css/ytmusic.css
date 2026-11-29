@@ -1,0 +1,49 @@
+/* YouTube Music: Home, Explore, search and the album, artist and playlist pages. Rows and cards reuse the Library's styles. */
+.yt-body { display: flex; flex-direction: column; gap: 14px; }
+.yt-tabs, .yt-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.yt-tab { border: 0; background: none; color: var(--fg2); padding: 7px 13px; border-radius: var(--r-btn); font-weight: 500; font-size: .86rem; }
+.yt-tab:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.yt-tab[aria-selected="true"] { background: var(--fg); color: var(--bg); }
+.yt-chip { border: var(--bw) solid var(--line); background: none; color: var(--fg2); padding: 5px 12px; border-radius: 999px; font-size: .82rem; }
+.yt-chip:hover { color: var(--fg); border-color: var(--fg3); }
+.yt-chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
+.yt-banner { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: var(--bw) solid var(--line); border-radius: var(--r-ctl); color: var(--fg2); font-size: .84rem; }
+.yt-banner svg { flex: none; color: var(--accent-text); }
+.yt-banner span { flex: 1; min-width: 0; }
+.yt-intro { margin-top: 8vh; }
+.yt-page { display: flex; flex-direction: column; gap: 22px; }
+.yt-page-title { margin: 0; }
+.yt-shelf { display: flex; flex-direction: column; gap: 10px; }
+.yt-shelf-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.yt-shelf-title { margin: 0; font-size: 1.12rem; font-weight: 650; }
+.yt-cards { display: grid; grid-auto-flow: column; grid-auto-columns: var(--tile, 180px); gap: 16px; overflow-x: auto; padding-bottom: 8px; scrollbar-width: thin; }
+.yt-cards.is-categories { grid-auto-flow: row; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); grid-auto-columns: auto; overflow: visible; gap: 10px; }
+.yt-card .ac-title, .yt-card .ac-artist { display: block; }
+.yt-card.is-artist { text-align: center; }
+.yt-card.is-artist .lib-cover, .detail-cover.is-artist { border-radius: 50%; }
+.yt-card.is-category { display: flex; align-items: center; min-height: 52px; padding: 12px 14px; border: var(--bw) solid var(--line); border-radius: var(--r-ctl); }
+.yt-card.is-category:hover { border-color: var(--accent); }
+.yt-cat-name { font-weight: 600; font-size: .9rem; }
+.yt-table .t-list, .yt-songs { display: block; }
+.yt-row { height: 40px; }
+.yt-row.with-art { height: 52px; }
+.yt-row .t-no { display: grid; place-items: center; position: relative; }
+.yt-thumb { width: 40px; height: 40px; border-radius: 6px; position: relative; overflow: hidden; background: color-mix(in srgb, var(--fg) 8%, var(--bg2)); }
+.yt-thumb .cover-ph { display: none; }
+.yt-thumb .cover-img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; }
+.yt-thumb.has-cover .cover-img { opacity: 1; }
+.yt-row .row-play { position: absolute; inset: 0; margin: auto; width: 28px; height: 28px; }
+.yt-explicit { display: inline-grid; place-items: center; width: 15px; height: 15px; margin-left: 8px; border-radius: 3px; background: var(--fg3); color: var(--bg); font-size: .62rem; font-weight: 700; vertical-align: 1px; }
+.yt-link { color: inherit; text-decoration: none; border-bottom: 1px solid color-mix(in srgb, currentColor 35%, transparent); }
+.yt-link:hover { color: var(--accent-text); border-color: currentColor; }
+.yt-progress { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 12%, transparent); overflow: hidden; margin: 8px 0 4px; }
+.yt-progress i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.yt-test { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.yt-step { display: grid; grid-template-columns: 16px 220px 1fr; gap: 10px; align-items: baseline; font-size: .84rem; }
+.yt-step.is-ok svg { color: var(--accent-text); }
+.yt-step.is-bad { color: var(--danger, #e5484d); }
+.yt-step-detail { color: var(--fg3); overflow-wrap: anywhere; font-family: var(--font-mono); font-size: .76rem; }
+@media (max-width: 720px) { .yt-step { grid-template-columns: 16px 1fr; } .yt-step-detail { grid-column: 2; } }
+.yt-page > .crumb { align-self: flex-start; }
+.yt-table, .yt-table .yt-songs { flex: none; height: auto; min-height: 0; }
+@media (max-width: 640px) { .yt-page .detail-head { flex-wrap: wrap; } .yt-page .detail-cover { width: 160px; height: 160px; } }
