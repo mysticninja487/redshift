@@ -1,0 +1,611 @@
+//! YouTube Music as a source: browsing it, playing its songs, and what the rest of the app needs
+//! to treat those songs like any other song (tags, covers).
+//!
+//! A song rides through the queue, playlists, history and stats as the path `ytmusic://<video id>`
+//! (see [`crate::util::ytmusic_song_path`]). It is streamed, not saved: nothing is kept on disk
+//! except small pictures and the remembered titles.
+//!
+//! Everything here needs the main online switch *and* the YouTube Music switch.
+
+use std::collections::{HashMap, VecDeque};
+
+use super::*;
+use crate::net::ytdlp::ToolStatus;
+use crate::net::ytm_parse::{YtItem, YtPage, YtRef, YtSection};
+use crate::net::ytmusic::WatchQueue;
+use crate::util::{valid_video_id, ytmusic_cover_token, ytmusic_cover_url, ytmusic_song_id, ytmusic_song_path};
+
+const SONGS_FILE: &str = "ytmusic-songs.json";
+const TOOLS_DIR: &str = "tools";
+const DEBUG_DIR: &str = "ytmusic-debug";
+const DIAGNOSTIC_FILE: &str = "ytmusic-diagnostic.json";
+/// How many songs' details are remembered, so a queue restored at launch shows titles at once.
+const SONG_CACHE_MAX: usize = 2000;
+const COVER_FILES_MAX: usize = 800;
+const COVER_CACHE_BYTES: usize = 24 * 1024 * 1024;
+/// The most songs "play all" gathers from one album or playlist.
+const PLAY_ALL_MAX: usize = 600;
+
+/// What is remembered about a song.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct YtSong {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_secs: Option<u32>,
+    pub thumb: String,
+    pub year: Option<u32>,
+}
+
+/// Where the download of yt-dlp and Deno stands.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct InstallState {
+    pub running: bool,
+    pub step: String,
+    pub done: u64,
+    pub total: Option<u64>,
+    pub error: Option<String>,
+    /// Finished at least once during this run of the app.
+    pub finished: bool,
+    pub status: Option<ToolStatus>,
+}
+
+/// One line of the self-test.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TestStep {
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Default)]
+pub(super) struct YtmState {
+    songs: HashMap<String, YtSong>,
+    order: VecDeque<String>,
+    dirty: bool,
+    covers: VecDeque<(String, Option<Arc<Cover>>)>,
+    install: InstallState,
+}
+
+impl YtmState {
+    pub(super) fn load(data_dir: &Path) -> Self {
+        let list: Vec<YtSong> = fs::read(data_dir.join(SONGS_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut st = YtmState::default();
+        for s in list {
+            st.insert(s);
+        }
+        st.dirty = false;
+        st
+    }
+
+    fn insert(&mut self, s: YtSong) {
+        if !valid_video_id(&s.id) || s.title.is_empty() {
+            return;
+        }
+        if self.songs.insert(s.id.clone(), s.clone()).is_none() {
+            self.order.push_back(s.id);
+            while self.order.len() > SONG_CACHE_MAX {
+                if let Some(old) = self.order.pop_front() {
+                    self.songs.remove(&old);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+}
+
+fn names(refs: &[YtRef]) -> String {
+    refs.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+fn song_of(item: &YtItem) -> YtSong {
+    YtSong {
+        id: item.id.clone(),
+        title: item.title.clone(),
+        artist: names(&item.artists),
+        album: item.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+        duration_secs: item.duration_secs,
+        thumb: item.thumb.clone(),
+        year: item.year,
+    }
+}
+
+fn is_playable(item: &YtItem) -> bool {
+    (item.kind == "song" || item.kind == "video") && valid_video_id(&item.id)
+}
+
+/// FNV-1a, for picture file names.
+fn hash_name(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn sniff_mime(data: &[u8]) -> &'static str {
+    if data.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if data.starts_with(b"GIF8") {
+        "image/gif"
+    } else if data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    }
+}
+
+fn prune_cover_files(dir: &Path) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    if files.len() <= COVER_FILES_MAX {
+        return;
+    }
+    files.sort();
+    for (_, p) in files.iter().take(files.len() - (COVER_FILES_MAX - 100)) {
+        let _ = fs::remove_file(p);
+    }
+}
+
+impl App {
+    fn ytmusic_gate(&self) -> Result<()> {
+        let o = self.online();
+        if !o.enabled || !o.ytmusic {
+            return Err(Error::Offline);
+        }
+        Ok(())
+    }
+
+    fn ytmusic_tools_dir(&self) -> PathBuf {
+        self.data_dir.join(TOOLS_DIR)
+    }
+
+    /// Tells the network layer where the tools are (if they are installed) and where raw replies
+    /// may be kept for the diagnostic. Called when the app starts.
+    pub(super) fn ytmusic_start(&self) {
+        let dir = self.ytmusic_tools_dir();
+        let (y, d) = (dir.join(crate::net::ytdlp::ytdlp_file_name()), dir.join(crate::net::ytdlp::deno_file_name()));
+        self.net.set_ytmusic_tools(y.is_file().then_some(y), d.is_file().then_some(d), Some(dir.join("cache")));
+        self.net.set_ytmusic_debug_dir(Some(self.data_dir.join(DEBUG_DIR)));
+        let o = self.online();
+        self.net.set_ytmusic_on(o.enabled && o.ytmusic);
+    }
+
+    fn remember_ytmusic(&self, songs: impl IntoIterator<Item = YtSong>) {
+        let mut st = self.ytm.lock();
+        for s in songs {
+            st.insert(s);
+        }
+    }
+
+    /// Fills in what an album page leaves out of its rows (the artist, the album, the picture) and
+    /// remembers every song on the page.
+    fn settle_page(&self, page: &mut YtPage) {
+        let album = (page.kind == "album").then(|| YtRef { name: page.title.clone(), id: None });
+        let mut songs = Vec::new();
+        for s in &mut page.sections {
+            for it in &mut s.items {
+                if !is_playable(it) {
+                    continue;
+                }
+                if let Some(a) = &album {
+                    if it.artists.is_empty() {
+                        it.artists = page.artists.clone();
+                    }
+                    if it.album.is_none() {
+                        it.album = Some(a.clone());
+                    }
+                    if it.thumb.is_empty() {
+                        it.thumb = page.thumb.clone();
+                    }
+                    it.year = it.year.or(page.year);
+                }
+                songs.push(song_of(it));
+            }
+        }
+        self.remember_ytmusic(songs);
+    }
+
+    fn remember_items(&self, items: &[YtItem]) {
+        self.remember_ytmusic(items.iter().filter(|i| is_playable(i)).map(song_of));
+    }
+
+    /// Search. `filter` is "songs", "videos", "albums", "artists" or "playlists"; `None` is everything.
+    pub fn ytmusic_search(&self, query: &str, filter: Option<&str>) -> Result<YtPage> {
+        self.ytmusic_gate()?;
+        let mut page = self.net.ytm_search(query, filter)?;
+        self.settle_page(&mut page);
+        Ok(page)
+    }
+
+    /// An album, artist, playlist or one of the Explore pages. `FEmusic_home` is Home.
+    pub fn ytmusic_page(&self, id: &str, params: Option<&str>) -> Result<YtPage> {
+        self.ytmusic_gate()?;
+        let mut page = self.net.ytm_browse(id, params)?;
+        self.settle_page(&mut page);
+        Ok(page)
+    }
+
+    /// The next part of a list.
+    pub fn ytmusic_more(&self, token: &str) -> Result<(Vec<YtSection>, Option<String>)> {
+        self.ytmusic_gate()?;
+        let (sections, next) = self.net.ytm_continue(token)?;
+        for s in &sections {
+            self.remember_items(&s.items);
+        }
+        Ok((sections, next))
+    }
+
+    /// A song's radio (the songs that follow it), or the queue of a playlist.
+    pub fn ytmusic_watch(&self, video_id: Option<&str>, playlist_id: Option<&str>, radio: bool) -> Result<WatchQueue> {
+        self.ytmusic_gate()?;
+        let q = self.net.ytm_watch(video_id, playlist_id, radio)?;
+        self.remember_items(&q.items);
+        Ok(q)
+    }
+
+    /// Every song of an album or playlist page (following its continuations), for Play and Shuffle.
+    pub fn ytmusic_page_songs(&self, id: &str, params: Option<&str>) -> Result<Vec<YtItem>> {
+        self.ytmusic_gate()?;
+        let mut page = self.net.ytm_browse(id, params)?;
+        self.settle_page(&mut page);
+        let mut songs: Vec<YtItem> = page.sections.iter().flat_map(|s| s.items.iter().filter(|i| is_playable(i)).cloned()).collect();
+        let mut token = page.continuation.clone().or_else(|| page.sections.iter().rev().find_map(|s| s.continuation.clone()));
+        let mut pages = 0;
+        while let Some(t) = token.take() {
+            if songs.len() >= PLAY_ALL_MAX || pages >= 12 {
+                break;
+            }
+            pages += 1;
+            let Ok((sections, next)) = self.net.ytm_continue(&t) else { break };
+            for s in &sections {
+                self.remember_items(&s.items);
+                songs.extend(s.items.iter().filter(|i| is_playable(i)).cloned());
+            }
+            token = next;
+        }
+        songs.truncate(PLAY_ALL_MAX);
+        Ok(songs)
+    }
+
+    /// Plays these songs (replacing the queue), starting at `start`. `ids` are video ids.
+    pub fn ytmusic_play(&self, ids: &[String], start: usize) -> Result<()> {
+        self.ytmusic_gate()?;
+        let paths: Vec<PathBuf> = ids.iter().filter(|i| valid_video_id(i)).map(|i| ytmusic_song_path(i)).collect();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        // Look the first song up while the queue is set, so it starts sooner.
+        self.net.ytm_prefetch(ids.iter().filter(|i| valid_video_id(i)).skip(start).take(2).cloned().collect());
+        self.play_queue(paths.clone(), start.min(paths.len() - 1), true);
+        Ok(())
+    }
+
+    /// The remembered details of a song, or a look-up of them if it was never seen (a queue made
+    /// elsewhere); `None` if neither works.
+    fn ytmusic_song(&self, id: &str) -> Option<YtSong> {
+        if let Some(s) = self.ytm.lock().songs.get(id) {
+            return Some(s.clone());
+        }
+        self.ytmusic_gate().ok()?;
+        let q = self.net.ytm_watch(Some(id), None, false).ok()?;
+        self.remember_items(&q.items);
+        self.ytm.lock().songs.get(id).cloned()
+    }
+
+    /// Tags for a YouTube Music song. Never fails: a song that cannot be looked up is shown by a
+    /// plain name.
+    pub(super) fn ytmusic_meta(&self, path: &Path) -> TrackMeta {
+        let id = ytmusic_song_id(path).unwrap_or_default();
+        let Some(s) = self.ytmusic_song(&id) else {
+            return TrackMeta { path: path.to_path_buf(), title: "YouTube Music song".into(), ..TrackMeta::default() };
+        };
+        let artist = if s.artist.is_empty() { crate::meta::UNKNOWN_ARTIST.to_string() } else { s.artist.clone() };
+        TrackMeta {
+            path: path.to_path_buf(),
+            title: s.title.clone(),
+            album: if s.album.is_empty() { crate::meta::UNKNOWN_ALBUM.to_string() } else { s.album.clone() },
+            album_artist: artist.clone(),
+            artist,
+            year: s.year.and_then(|y| u16::try_from(y).ok()),
+            duration_secs: s.duration_secs.map_or(0.0, f64::from),
+            format: "m4a".into(),
+            ..TrackMeta::default()
+        }
+    }
+
+    /// The picture of a YouTube Music song, or of a `ytmusic-cover://` path (an album's, a
+    /// playlist's), at about `max_px`.
+    pub(super) fn ytmusic_cover_of(&self, path: &Path, max_px: u32) -> Option<Arc<Cover>> {
+        let token = ytmusic_cover_token(path).or_else(|| ytmusic_song_id(path))?;
+        let url = if token.starts_with("u.") {
+            ytmusic_cover_url(&token)?
+        } else {
+            let thumb = self.ytm.lock().songs.get(&token).map(|s| s.thumb.clone()).filter(|t| !t.is_empty());
+            thumb.unwrap_or_else(|| format!("https://i.ytimg.com/vi/{token}/hqdefault.jpg"))
+        };
+        let bucket = match max_px {
+            0..=200 => 200,
+            201..=400 => 400,
+            _ => 800,
+        };
+        let key = format!("{url}@{bucket}");
+        if let Some((_, hit)) = self.ytm.lock().covers.iter().find(|(k, _)| *k == key) {
+            return hit.clone();
+        }
+        let file = self.net.cache_dir().join("ytmusic-covers").join(format!("{}.img", hash_name(&key)));
+        let data = match fs::read(&file).ok().filter(|b| !b.is_empty()) {
+            Some(d) => d,
+            None => {
+                self.ytmusic_gate().ok()?;
+                let b = self.net.ytm_image(&url, bucket).ok().filter(|b| !b.is_empty())?;
+                if let Some(dir) = file.parent() {
+                    let _ = fs::create_dir_all(dir);
+                    if fs::write(&file, &b).is_ok() {
+                        prune_cover_files(dir);
+                    }
+                }
+                b
+            }
+        };
+        let found = Arc::new(Cover { mime: sniff_mime(&data).to_string(), data });
+        let mut st = self.ytm.lock();
+        st.covers.push_back((key, Some(found.clone())));
+        let mut bytes: usize = st.covers.iter().map(|(_, c)| c.as_ref().map_or(0, |c| c.data.len())).sum();
+        while bytes > COVER_CACHE_BYTES && st.covers.len() > 1 {
+            if let Some((_, old)) = st.covers.pop_front() {
+                bytes -= old.map_or(0, |c| c.data.len());
+            }
+        }
+        Some(found)
+    }
+
+    pub(super) fn save_ytmusic_songs(&self) -> Result<()> {
+        let snapshot = {
+            let mut st = self.ytm.lock();
+            if !st.dirty {
+                return Ok(());
+            }
+            st.dirty = false;
+            st.order.iter().filter_map(|p| st.songs.get(p).cloned()).collect::<Vec<_>>()
+        };
+        if let Err(e) = write_json_atomic(&self.data_dir.join(SONGS_FILE), &snapshot) {
+            self.ytm.lock().dirty = true;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // The tools
+
+    /// Which versions of yt-dlp and Deno are installed (runs them briefly, so call off the UI thread).
+    pub fn ytmusic_tools(&self) -> ToolStatus {
+        self.net.ytm_tool_status(&self.ytmusic_tools_dir())
+    }
+
+    pub fn ytmusic_install_state(&self) -> InstallState {
+        self.ytm.lock().install.clone()
+    }
+
+    /// Downloads (or updates) yt-dlp and Deno on a background thread; poll
+    /// [`ytmusic_install_state`](Self::ytmusic_install_state). Needs the online switch, because it
+    /// talks to GitHub.
+    pub fn ytmusic_install(self: &Arc<Self>) -> Result<()> {
+        self.ytmusic_gate()?;
+        {
+            let mut st = self.ytm.lock();
+            if st.install.running {
+                return Ok(());
+            }
+            st.install = InstallState { running: true, step: "Starting".into(), ..InstallState::default() };
+        }
+        let me = self.clone();
+        std::thread::Builder::new()
+            .name("ytmusic-install".into())
+            .spawn(move || {
+                let dir = me.ytmusic_tools_dir();
+                let (m1, m2) = (me.clone(), me.clone());
+                let result = me.net.ytm_install_tools(
+                    &dir,
+                    &mut |step| {
+                        let mut st = m1.ytm.lock();
+                        st.install.step = step.to_string();
+                        st.install.done = 0;
+                        st.install.total = None;
+                    },
+                    &mut |done, total| {
+                        let mut st = m2.ytm.lock();
+                        st.install.done = done;
+                        st.install.total = total;
+                    },
+                );
+                let mut st = me.ytm.lock();
+                st.install.running = false;
+                st.install.finished = true;
+                match result {
+                    Ok(status) => {
+                        st.install.status = Some(status);
+                        st.install.error = None;
+                        st.install.step = "Done".into();
+                    }
+                    Err(e) => st.install.error = Some(e.to_string()),
+                }
+            })
+            .map_err(|e| Error::Network(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Tries each step a song needs and says which one fails: the tools, a search, finding a song's
+    /// audio address, and reading its first bytes. Takes several seconds.
+    pub fn ytmusic_test(&self) -> Vec<TestStep> {
+        let step = |name: &str, r: std::result::Result<String, String>| match r {
+            Ok(d) => TestStep { name: name.into(), ok: true, detail: d },
+            Err(d) => TestStep { name: name.into(), ok: false, detail: d },
+        };
+        let mut out = Vec::new();
+        if let Err(e) = self.ytmusic_gate() {
+            out.push(step("Switches", Err(format!("{e}: turn on Go online and YouTube Music"))));
+            return out;
+        }
+        let tools = self.ytmusic_tools();
+        out.push(step("yt-dlp", tools.ytdlp_version.clone().map(|v| format!("version {v}")).ok_or_else(|| "not set up yet".to_string())));
+        out.push(step("Deno", tools.deno_version.clone().map(|v| format!("version {v}")).ok_or_else(|| "not set up yet (yt-dlp may still work without it)".to_string())));
+        let search = self.net.ytm_search("Rick Astley Never Gonna Give You Up", Some("songs"));
+        let id = match &search {
+            Ok(p) => p.sections.iter().flat_map(|s| s.items.iter()).find(|i| is_playable(i)).map(|i| i.id.clone()),
+            Err(_) => None,
+        };
+        out.push(step(
+            "Search",
+            match &search {
+                Ok(p) => {
+                    let n: usize = p.sections.iter().map(|s| s.items.len()).sum();
+                    if n > 0 { Ok(format!("{n} results")) } else { Err("the answer had no songs in it (the page layout may have changed; use Save diagnostic)".into()) }
+                }
+                Err(e) => Err(e.to_string()),
+            },
+        ));
+        let id = id.unwrap_or_else(|| "dQw4w9WgXcQ".to_string());
+        let resolved = self.net.ytm_resolve(&id, true);
+        out.push(step(
+            "Song address",
+            resolved.as_ref().map(|r| format!("{} {} kbit/s", r.ext, r.abr.map_or("?".to_string(), |a| format!("{a:.0}")))).map_err(|e| e.to_string()),
+        ));
+        if resolved.is_ok() {
+            let audio = self.net.ytm_stream_open(&id, Some((0, 4095)), true).and_then(|mut b| {
+                use std::io::Read;
+                let mut buf = Vec::new();
+                b.reader.by_ref().take(4096).read_to_end(&mut buf).map_err(|e| Error::Network(e.to_string()))?;
+                Ok((b.status, b.content_type, b.total, buf.len()))
+            });
+            out.push(step(
+                "Audio",
+                match audio {
+                    Ok((206 | 200, ct, total, n)) if n > 0 => Ok(format!("{ct}, {} bytes in all, ranges work", total.map_or("?".to_string(), |t| t.to_string()))),
+                    Ok((s, ..)) => Err(format!("the audio server answered {s}")),
+                    Err(e) => Err(e.to_string()),
+                },
+            ));
+        }
+        out
+    }
+
+    /// Writes what the last requests returned (and the self-test) into one file the person can send.
+    /// Nothing personal is in it: the requests carry no account.
+    pub fn ytmusic_save_diagnostic(&self) -> Result<PathBuf> {
+        let mut files = Vec::new();
+        if let Ok(rd) = fs::read_dir(self.data_dir.join(DEBUG_DIR)) {
+            let mut names: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            names.sort();
+            for p in names {
+                if let Some(v) = fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+                    files.push(v);
+                }
+            }
+        }
+        let tools = self.ytmusic_tools();
+        let doc = serde_json::json!({
+            "redshift": env!("CARGO_PKG_VERSION"),
+            "time": now_secs(),
+            "tools": tools,
+            "log": self.net.log(),
+            "replies": files,
+        });
+        let path = self.data_dir.join(DIAGNOSTIC_FILE);
+        write_json_atomic(&path, &doc)?;
+        Ok(path)
+    }
+
+    /// Forgets the saved raw replies and pictures.
+    pub fn ytmusic_clear_cache(&self) {
+        let _ = fs::remove_dir_all(self.data_dir.join(DEBUG_DIR));
+        let _ = fs::remove_dir_all(self.net.cache_dir().join("ytmusic-covers"));
+        self.net.ytm_forget_audio();
+        self.ytm.lock().covers.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::OfflineConfig;
+
+    fn open(dir: &Path) -> App {
+        let cfg = PlayerConfig { device: None, offline: Some(OfflineConfig { sample_rate: 48_000, sink: Arc::new(Mutex::new(Vec::new())), speed: 4.0 }), ..Default::default() };
+        App::new(dir, cfg).unwrap().0
+    }
+
+    fn on(app: &App, yt: bool) {
+        app.set_online(OnlineSettings { enabled: true, ytmusic: yt, ..OnlineSettings::default() });
+    }
+
+    #[test]
+    fn youtube_music_is_off_by_default_and_needs_both_switches() {
+        let d = tempfile::tempdir().unwrap();
+        let app = open(d.path());
+        assert!(!OnlineSettings::default().ytmusic);
+        assert!(matches!(app.ytmusic_search("x", None), Err(Error::Offline)));
+        on(&app, false);
+        assert!(matches!(app.ytmusic_search("x", None), Err(Error::Offline)), "its own switch is off");
+        assert!(matches!(app.ytmusic_page("FEmusic_home", None), Err(Error::Offline)));
+        assert!(matches!(app.ytmusic_play(&["dQw4w9WgXcQ".into()], 0), Err(Error::Offline)));
+        assert!(app.net.log().is_empty(), "nothing was sent");
+        let p = ytmusic_song_path("dQw4w9WgXcQ");
+        assert_eq!(app.track_meta(&p).unwrap().title, "YouTube Music song");
+        assert!(app.cover(&p).is_none());
+        let steps = app.ytmusic_test();
+        assert!(!steps[0].ok);
+    }
+
+    #[test]
+    fn songs_seen_in_lists_show_as_normal_tracks_and_come_back_after_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let p = ytmusic_song_path("dQw4w9WgXcQ");
+        {
+            let app = open(d.path());
+            let mut page = YtPage {
+                kind: "album".into(),
+                title: "Whenever You Need Somebody".into(),
+                artists: vec![YtRef { name: "Rick Astley".into(), id: None }],
+                year: Some(1987),
+                thumb: "https://lh3.googleusercontent.com/alb".into(),
+                sections: vec![YtSection { items: vec![YtItem { kind: "song".into(), id: "dQw4w9WgXcQ".into(), title: "Never Gonna Give You Up".into(), duration_secs: Some(213), ..Default::default() }, YtItem { kind: "album".into(), id: "MPREb_x".into(), title: "skip me".into(), ..Default::default() }], ..Default::default() }],
+                ..Default::default()
+            };
+            app.settle_page(&mut page);
+            let it = &page.sections[0].items[0];
+            assert_eq!((names(&it.artists).as_str(), it.album.as_ref().map(|a| a.name.as_str()), it.year), ("Rick Astley", Some("Whenever You Need Somebody"), Some(1987)), "an album's rows take the album's details");
+            let m = app.track_meta(&p).unwrap();
+            assert_eq!((m.title.as_str(), m.artist.as_str(), m.album.as_str(), m.format.as_str(), m.duration_secs, m.year), ("Never Gonna Give You Up", "Rick Astley", "Whenever You Need Somebody", "m4a", 213.0, Some(1987)));
+            assert!(m.bit_depth.is_none(), "it is lossy");
+            assert_eq!(app.paths_exist(&[p.clone(), PathBuf::from("/no/such.flac")]), vec![true, false]);
+            app.flush().unwrap();
+        }
+        let app = open(d.path());
+        assert_eq!(app.track_meta(&p).unwrap().artist, "Rick Astley");
+    }
+
+    #[test]
+    fn only_real_ids_are_played() {
+        let d = tempfile::tempdir().unwrap();
+        let app = open(d.path());
+        on(&app, true);
+        app.ytmusic_play(&["../../etc/passwd".into(), "short".into()], 0).unwrap();
+        assert!(app.player.queue_paths().0.is_empty());
+    }
+
+    #[test]
+    fn picture_tokens_round_trip_and_reject_junk() {
+        use crate::util::{ytmusic_cover_path, ytmusic_cover_path_for_url};
+        let url = "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj";
+        let p = ytmusic_cover_path_for_url(url);
+        let token = ytmusic_cover_token(&p).unwrap();
+        assert_eq!(ytmusic_cover_url(&token).as_deref(), Some(url));
+        assert!(ytmusic_cover_token(&ytmusic_cover_path("dQw4w9WgXcQ")).is_some());
+        assert!(ytmusic_cover_token(&ytmusic_cover_path("../x")).is_none());
+        assert!(ytmusic_cover_token(&ytmusic_cover_path("u.zz")).is_none());
+    }
+}

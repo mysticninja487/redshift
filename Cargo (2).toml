@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/redshift-core", "src-tauri"]
+# `cargo test` at the repo root builds only the audio core, which needs no GUI libraries.
+# The Tauri shell (src-tauri) is a member but not a default one: it needs the platform's webview
+# libraries, so build it with `cargo build -p redshift` or `cargo tauri build`.
+default-members = ["crates/redshift-core"]
+
+[workspace.package]
+version = "0.7.8"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+
+# Keep debug builds usable: DSP and decoding are far too slow at opt-level 0.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 2
