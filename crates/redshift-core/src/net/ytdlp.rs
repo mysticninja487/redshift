@@ -25,6 +25,9 @@ pub const DENO_URL: &str = "https://github.com/denoland/deno/releases/latest/dow
 pub const DENO_SUM_URL: &str = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip.sha256sum";
 const YTDLP_MAX: u64 = 80 * 1024 * 1024;
 const DENO_MAX: u64 = 160 * 1024 * 1024;
+/// The ways of asking yt-dlp, tried in turn when YouTube's audio server refuses an address: its own
+/// choice first, then the clients that need no proof-of-origin token.
+pub const STRATEGIES: [(&str, Option<&str>); 3] = [("default", None), ("android_vr", Some("youtube:player_client=android_vr")), ("tv", Some("youtube:player_client=tv"))];
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(75);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_OUT: u64 = 8 * 1024 * 1024;
@@ -146,7 +149,7 @@ fn expiry_of(url: &str) -> u64 {
     url.split(['?', '&', '/']).find_map(|kv| kv.strip_prefix("expire=").and_then(|v| v.parse::<u64>().ok())).filter(|e| *e > now).unwrap_or(now + 3600)
 }
 
-fn parse_resolved(line: &[u8]) -> Result<Resolved> {
+fn parse_resolved(line: &[u8], warnings: &str) -> Result<Resolved> {
     let v: Value = serde_json::from_slice(line).map_err(|_| Error::Network("yt-dlp did not return the song's details".into()))?;
     let url = v.get("url").and_then(Value::as_str).ok_or_else(|| Error::Network("yt-dlp found no audio address for that song".into()))?.to_string();
     let headers = v
@@ -156,6 +159,18 @@ fn parse_resolved(line: &[u8]) -> Result<Resolved> {
         .unwrap_or_default();
     let num = |k: &str| v.get(k).and_then(Value::as_f64);
     let expires = expiry_of(&url);
+    let query: Vec<&str> = url.split_once('?').map_or("", |(_, q)| q).split('&').collect();
+    let param = |k: &str| query.iter().find_map(|kv| kv.strip_prefix(&format!("{k}=")));
+    let summary = serde_json::json!({
+        "format_id": v.get("format_id"), "ext": v.get("ext"), "acodec": v.get("acodec"), "protocol": v.get("protocol"), "format_note": v.get("format_note"),
+        "host": url.split('/').nth(2), "path": url.split('/').nth(3).map(|p| p.split('?').next().unwrap_or("")),
+        "client": param("c"), "ratebypass": param("ratebypass"), "mime": param("mime"), "has_pot": param("pot").is_some(),
+        "query_names": query.iter().map(|kv| kv.split('=').next().unwrap_or("")).collect::<Vec<_>>(),
+        "ip_is_v6": param("ip").map(|ip| ip.contains(':') || ip.contains("%3A") || ip.contains("%3a")),
+        "header_names": v.get("http_headers").and_then(Value::as_object).map(|o| o.keys().collect::<Vec<_>>()),
+        "user_agent": v.get("http_headers").and_then(|h| h.get("User-Agent")),
+        "yt_dlp_said": warnings.chars().take(900).collect::<String>(),
+    });
     Ok(Resolved {
         url,
         headers,
@@ -166,6 +181,7 @@ fn parse_resolved(line: &[u8]) -> Result<Resolved> {
         filesize: num("filesize").or_else(|| num("filesize_approx")).map(|x| x as u64),
         duration: num("duration"),
         expires,
+        summary,
     })
 }
 
@@ -181,6 +197,11 @@ impl Net {
     /// The address of a song's audio and what is known about it, from yt-dlp. A good answer from a
     /// short while ago is reused; `fresh` forces a new one.
     pub fn ytm_resolve(&self, id: &str, fresh: bool) -> Result<Resolved> {
+        self.ytm_resolve_with(id, fresh, self.ytm.strategy.load(std::sync::atomic::Ordering::Relaxed) % STRATEGIES.len())
+    }
+
+    /// As [`Net::ytm_resolve`], asking yt-dlp the way `STRATEGIES[strategy]` says.
+    pub fn ytm_resolve_with(&self, id: &str, fresh: bool, strategy: usize) -> Result<Resolved> {
         if !crate::util::valid_video_id(id) {
             return Err(Error::Network("not a YouTube Music song".into()));
         }
@@ -204,7 +225,7 @@ impl Net {
                 return Ok(r.clone());
             }
         }
-        let mut args: Vec<String> = ["--ignore-config", "--no-warnings", "--no-playlist", "--no-colors", "--dump-json", "-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/140"].iter().map(|s| s.to_string()).collect();
+        let mut args: Vec<String> = ["--ignore-config", "--force-ipv4", "--no-playlist", "--no-colors", "--dump-json", "-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/140"].iter().map(|s| s.to_string()).collect();
         if let Some(c) = self.ytm.cache_dir.read().clone() {
             args.push("--cache-dir".into());
             args.push(c.to_string_lossy().into_owned());
@@ -212,6 +233,10 @@ impl Net {
         if let Some(d) = self.ytm.deno.read().clone().filter(|d| d.is_file()) {
             args.push("--js-runtimes".into());
             args.push(format!("deno:{}", d.to_string_lossy()));
+        }
+        if let Some(extra) = STRATEGIES[strategy % STRATEGIES.len()].1 {
+            args.push("--extractor-args".into());
+            args.push(extra.into());
         }
         let url = format!("https://music.youtube.com/watch?v={id}");
         args.push(url.clone());
@@ -231,7 +256,7 @@ impl Net {
                 }
                 // One line per video; take the first.
                 let line = out.split(|b| *b == b'\n').find(|l| !l.iter().all(u8::is_ascii_whitespace)).unwrap_or(&out);
-                let r = parse_resolved(line).inspect_err(|e| self.record_ytm_public(purpose, &url, None, Some(e.to_string())))?;
+                let r = parse_resolved(line, &err).inspect_err(|e| self.record_ytm_public(purpose, &url, None, Some(e.to_string())))?;
                 self.record_ytm_public(purpose, &url, Some(200), None);
                 let _ = started;
                 self.ytm.resolved.lock().insert(id.to_string(), r.clone());

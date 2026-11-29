@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -58,6 +58,8 @@ pub struct Resolved {
     pub duration: Option<f64>,
     /// Seconds since 1970 after which the address no longer works.
     pub expires: u64,
+    /// How it was found, for the diagnostic file: no address values, only their shape.
+    pub summary: Value,
 }
 
 #[derive(Default)]
@@ -75,6 +77,8 @@ pub(super) struct State {
     slots_free: Condvar,
     pub debug_dir: RwLock<Option<PathBuf>>,
     debug_n: AtomicU64,
+    /// Which way of asking yt-dlp (see `ytdlp::STRATEGIES`) last gave a song that played.
+    pub strategy: AtomicUsize,
 }
 
 /// Holds one of the resolution slots until dropped.
@@ -381,14 +385,27 @@ impl Net {
     /// it gave earlier has expired or is refused.
     pub fn ytm_stream_open(&self, id: &str, range: Option<(u64, u64)>, log: bool) -> Result<ServerBody> {
         self.require_ytm()?;
-        let mut fresh = false;
+        let tries = super::ytdlp::STRATEGIES.len();
+        let first = self.ytm.strategy.load(Ordering::Relaxed) % tries;
+        let mut attempt = 0;
         loop {
-            let r = self.ytm_resolve(id, fresh)?;
-            let body = self.ytm_open_audio(&r, range, log)?;
-            if matches!(body.status, 401 | 403 | 404 | 410) && !fresh {
+            let strat = (first + attempt) % tries;
+            let r = self.ytm_resolve_with(id, attempt > 0, strat)?;
+            let mut body = self.ytm_open_audio(&r, range, log)?;
+            if matches!(body.status, 401 | 403 | 404 | 410) {
+                // Remember what the server said, so a bug report shows why, then ask a different way.
+                let mut text = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut body.reader, 400), &mut text);
+                self.save_debug("audio", &json!({"how": super::ytdlp::STRATEGIES[strat].0, "found": r.summary, "range": range.map(|(a, b)| format!("{a}-{b}"))}), body.status, &String::from_utf8_lossy(&text));
                 self.ytm.resolved.lock().remove(id);
-                fresh = true;
-                continue;
+                attempt += 1;
+                if attempt < tries {
+                    continue;
+                }
+                return Ok(body);
+            }
+            if body.status < 400 {
+                self.ytm.strategy.store(strat, Ordering::Relaxed);
             }
             return Ok(body);
         }
@@ -400,7 +417,7 @@ impl Net {
         let result = (|| -> Result<ServerBody> {
             loop {
                 self.check_ytm_url(&current, Kind::Audio)?;
-                let mut req = self.stream_agent.get(&current).config().timeout_recv_response(Some(Duration::from_secs(15))).build();
+                let mut req = self.stream_agent.get(&current).config().timeout_recv_response(Some(Duration::from_secs(15))).ip_family(ureq::config::IpFamily::Ipv4Only).build();
                 let mut has_ua = false;
                 for (k, v) in &r.headers {
                     let kl = k.to_ascii_lowercase();

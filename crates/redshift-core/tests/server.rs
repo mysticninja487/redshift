@@ -204,7 +204,7 @@ fn nothing_is_fetched_from_the_archive_while_online_features_are_off() {
 fn fake_ytdlp(dir: &std::path::Path, stream: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let script = format!(
-        "#!/bin/sh\necho run >> '{}'\necho '{{\"url\": \"{stream}/videoplayback?expire=4102444800\", \"ext\": \"m4a\", \"acodec\": \"mp4a.40.2\", \"http_headers\": {{\"User-Agent\": \"Fake/1\"}}}}'\n",
+        "#!/bin/sh\necho \"$@\" >> '{}'\necho '{{\"url\": \"{stream}/videoplayback?expire=4102444800\", \"ext\": \"m4a\", \"acodec\": \"mp4a.40.2\", \"http_headers\": {{\"User-Agent\": \"Fake/1\"}}}}'\n",
         dir.join("runs.txt").display()
     );
     let p = dir.join("yt-dlp");
@@ -253,7 +253,24 @@ fn an_expired_youtube_address_is_replaced_once_and_playback_goes_on() {
     let mut r = youtube_rig(&s.base, dir.path(), true);
     r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
     r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
-    assert_eq!(std::fs::read_to_string(dir.path().join("runs.txt")).unwrap().lines().count(), 2, "a refused address was looked up again");
+    let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
+    assert_eq!(runs.lines().count(), 2, "a refused address was looked up again");
+    assert!(!runs.lines().next().unwrap().contains("player_client"), "first, yt-dlp's own choice");
+    assert!(runs.lines().nth(1).unwrap().contains("player_client=android_vr"), "then a client that needs no token");
+    assert!(runs.lines().all(|l| l.contains("--force-ipv4")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_song_that_only_plays_with_the_last_way_of_asking_still_plays() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server_failing_first(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4", 2);
+    let mut r = youtube_rig(&s.base, dir.path(), true);
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
+    r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
+    let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
+    assert_eq!(runs.lines().count(), 3);
+    assert!(runs.lines().nth(2).unwrap().contains("player_client=tv"));
 }
 
 #[cfg(unix)]
