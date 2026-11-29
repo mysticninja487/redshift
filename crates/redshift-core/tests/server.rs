@@ -79,6 +79,7 @@ struct Rig {
     player: Player,
     events: Receiver<PlayerEvent>,
     seen: Vec<PlayerEvent>,
+    net: Arc<Net>,
 }
 
 fn rig(base: &str, online: bool) -> Rig {
@@ -97,14 +98,14 @@ fn rig_for(base: &str, online: bool, archive: bool) -> Rig {
     }
     let sink = Arc::new(Mutex::new(Vec::new()));
     let (player, events) = Player::new(PlayerConfig {
-        net: Some(net),
+        net: Some(net.clone()),
         device: None,
         exclusive: false,
         offline: Some(OfflineConfig { sample_rate: 48_000, sink, speed: 4.0 }),
     })
     .unwrap();
     std::mem::forget(dir);
-    Rig { player, events, seen: Vec::new() }
+    Rig { player, events, seen: Vec::new(), net }
 }
 
 impl Rig {
@@ -201,11 +202,13 @@ fn nothing_is_fetched_from_the_archive_while_online_features_are_off() {
 /// A stand-in for yt-dlp that prints the details of a song whose audio is at `stream`, and notes
 /// each time it is run.
 #[cfg(unix)]
-fn fake_ytdlp(dir: &std::path::Path, stream: &str) -> std::path::PathBuf {
+fn fake_ytdlp(dir: &std::path::Path, stream: &str, audio: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
+    // With `-o <template>` it "downloads" the fixture next to it; otherwise it prints a song's details.
     let script = format!(
-        "#!/bin/sh\necho \"$@\" >> '{}'\necho '{{\"url\": \"{stream}/videoplayback?expire=4102444800\", \"ext\": \"m4a\", \"acodec\": \"mp4a.40.2\", \"http_headers\": {{\"User-Agent\": \"Fake/1\"}}}}'\n",
-        dir.join("runs.txt").display()
+        "#!/bin/sh\necho \"$@\" >> '{runs}'\nout=''; prev=''\nfor a in \"$@\"; do if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi; prev=\"$a\"; done\nif [ -n \"$out\" ]; then cp '{audio}' \"${{out%.%(ext)s}}.m4a\"; exit 0; fi\necho '{{\"url\": \"{stream}/videoplayback?expire=4102444800\", \"ext\": \"m4a\", \"acodec\": \"mp4a.40.2\", \"http_headers\": {{\"User-Agent\": \"Fake/1\"}}}}'\n",
+        runs = dir.join("runs.txt").display(),
+        audio = audio.display()
     );
     let p = dir.join("yt-dlp");
     std::fs::write(&p, script).unwrap();
@@ -219,10 +222,10 @@ fn youtube_rig(base: &str, dir: &std::path::Path, on: bool) -> Rig {
     net.set_enabled(true);
     net.set_ytmusic_on(on);
     net.set_ytmusic_base_for_tests(base);
-    net.set_ytmusic_tools(Some(fake_ytdlp(dir, base)), None, None);
+    net.set_ytmusic_tools(Some(fake_ytdlp(dir, base, &fixture("chirp_44k_stereo.m4a"))), None, Some(dir.join("ytcache")));
     let sink = Arc::new(Mutex::new(Vec::new()));
-    let (player, events) = Player::new(PlayerConfig { net: Some(net), device: None, exclusive: false, offline: Some(OfflineConfig { sample_rate: 48_000, sink, speed: 4.0 }) }).unwrap();
-    Rig { player, events, seen: Vec::new() }
+    let (player, events) = Player::new(PlayerConfig { net: Some(net.clone()), device: None, exclusive: false, offline: Some(OfflineConfig { sample_rate: 48_000, sink, speed: 4.0 }) }).unwrap();
+    Rig { player, events, seen: Vec::new(), net }
 }
 
 #[cfg(unix)]
@@ -247,30 +250,39 @@ fn a_youtube_music_song_plays_streamed_with_a_length_and_seeks() {
 
 #[cfg(unix)]
 #[test]
-fn an_expired_youtube_address_is_replaced_once_and_playback_goes_on() {
+fn when_the_audio_server_refuses_a_fresh_address_yt_dlp_fetches_the_song() {
     let dir = tempfile::tempdir().unwrap();
-    let s = server_failing_first(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4", 1);
+    // The server refuses everything (403), as YouTube's does for Redshift's own requests.
+    let s = server_failing_first(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4", 1000);
     let mut r = youtube_rig(&s.base, dir.path(), true);
     r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
     r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
     let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
-    assert_eq!(runs.lines().count(), 2, "a refused address was looked up again");
-    assert!(!runs.lines().next().unwrap().contains("player_client"), "first, yt-dlp's own choice");
-    assert!(runs.lines().nth(1).unwrap().contains("player_client=android_vr"), "then a client that needs no token");
+    assert_eq!(runs.lines().count(), 2, "one lookup, then one fetch: {runs}");
     assert!(runs.lines().all(|l| l.contains("--force-ipv4")));
+    assert!(runs.lines().nth(1).unwrap().contains("-o "), "the second run saved the song");
+    assert!(dir.path().join("ytcache/audio/dQw4w9WgXcQ.m4a").is_file());
+    let seen = s.hits.load(Ordering::SeqCst);
+    // The next song goes straight to yt-dlp: the audio server is not asked again.
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("aaaaaaaaaaa")], 0, true);
+    r.wait("the next song to play", |p| p.status() == Status::Playing && p.current_track().is_some_and(|t| t.path.to_string_lossy().contains("aaaaaaaaaaa")));
+    assert_eq!(s.hits.load(Ordering::SeqCst), seen, "no more refused requests");
 }
 
 #[cfg(unix)]
 #[test]
-fn a_song_that_only_plays_with_the_last_way_of_asking_still_plays() {
+fn an_old_address_that_expired_is_looked_up_again_once() {
     let dir = tempfile::tempdir().unwrap();
-    let s = server_failing_first(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4", 2);
+    let s = server_failing_first(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4", 1);
     let mut r = youtube_rig(&s.base, dir.path(), true);
+    // The address was found long ago, so a refusal can be an expiry.
+    r.net.ytm_resolve("dQw4w9WgXcQ", false).unwrap();
+    r.net.ytm_age_resolved_for_tests("dQw4w9WgXcQ", 3600);
     r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
     r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
     let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
-    assert_eq!(runs.lines().count(), 3);
-    assert!(runs.lines().nth(2).unwrap().contains("player_client=tv"));
+    assert_eq!(runs.lines().count(), 2, "looked up, then again after the refusal: {runs}");
+    assert!(runs.lines().all(|l| !l.contains("-o ")), "nothing was fetched by yt-dlp");
 }
 
 #[cfg(unix)]
