@@ -127,6 +127,7 @@ pub fn check(net: &Net, current: &str, force: bool) -> Result<UpdateInfo> {
 
 const WEB: &str = "https://github.com";
 
+#[cfg(test)]
 pub(crate) fn check_at(net: &Net, base: &str, current: &str, force: bool) -> Result<UpdateInfo> {
     check_with(net, base, base, current, force)
 }

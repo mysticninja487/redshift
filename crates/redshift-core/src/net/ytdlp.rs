@@ -25,9 +25,9 @@ pub const DENO_URL: &str = "https://github.com/denoland/deno/releases/latest/dow
 pub const DENO_SUM_URL: &str = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip.sha256sum";
 const YTDLP_MAX: u64 = 80 * 1024 * 1024;
 const DENO_MAX: u64 = 160 * 1024 * 1024;
-/// The ways of asking yt-dlp, tried in turn when YouTube's audio server refuses an address: its own
-/// choice first, then the clients that need no proof-of-origin token.
-pub const STRATEGIES: [(&str, Option<&str>); 3] = [("default", None), ("android_vr", Some("youtube:player_client=android_vr")), ("tv", Some("youtube:player_client=tv"))];
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(240);
+/// How many songs the audio folder keeps (it holds only what yt-dlp had to fetch itself).
+const AUDIO_KEEP: usize = 6;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(75);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_OUT: u64 = 8 * 1024 * 1024;
@@ -144,6 +144,20 @@ pub fn friendly_error(stderr: &str) -> String {
     }
 }
 
+/// Keeps the newest few songs and drops the rest, and any half-finished file left from an earlier run.
+fn prune_audio(dir: &Path, keep_this: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd.filter_map(|e| e.ok()).filter(|e| e.path() != keep_this).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (n, (when, p)) in files.into_iter().enumerate() {
+        let partial = p.extension().is_some_and(|x| x == "part" || x == "ytdl");
+        let stale = when.elapsed().map(|a| a > Duration::from_secs(3600)).unwrap_or(false);
+        if n + 1 >= AUDIO_KEEP || (partial && stale) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 fn expiry_of(url: &str) -> u64 {
     let now = super::now_secs();
     url.split(['?', '&', '/']).find_map(|kv| kv.strip_prefix("expire=").and_then(|v| v.parse::<u64>().ok())).filter(|e| *e > now).unwrap_or(now + 3600)
@@ -182,6 +196,7 @@ fn parse_resolved(line: &[u8], warnings: &str) -> Result<Resolved> {
         duration: num("duration"),
         expires,
         summary,
+        at: super::now_secs(),
     })
 }
 
@@ -197,11 +212,6 @@ impl Net {
     /// The address of a song's audio and what is known about it, from yt-dlp. A good answer from a
     /// short while ago is reused; `fresh` forces a new one.
     pub fn ytm_resolve(&self, id: &str, fresh: bool) -> Result<Resolved> {
-        self.ytm_resolve_with(id, fresh, self.ytm.strategy.load(std::sync::atomic::Ordering::Relaxed) % STRATEGIES.len())
-    }
-
-    /// As [`Net::ytm_resolve`], asking yt-dlp the way `STRATEGIES[strategy]` says.
-    pub fn ytm_resolve_with(&self, id: &str, fresh: bool, strategy: usize) -> Result<Resolved> {
         if !crate::util::valid_video_id(id) {
             return Err(Error::Network("not a YouTube Music song".into()));
         }
@@ -234,15 +244,11 @@ impl Net {
             args.push("--js-runtimes".into());
             args.push(format!("deno:{}", d.to_string_lossy()));
         }
-        if let Some(extra) = STRATEGIES[strategy % STRATEGIES.len()].1 {
-            args.push("--extractor-args".into());
-            args.push(extra.into());
-        }
         let url = format!("https://music.youtube.com/watch?v={id}");
         args.push(url.clone());
         let started = Instant::now();
         let result = run(&exe, &args, RESOLVE_TIMEOUT);
-        let purpose = "YouTube Music: find song (via yt-dlp)";
+        let purpose = &format!("YouTube Music: find song (via yt-dlp, {:.1} s)", started.elapsed().as_secs_f32());
         match result {
             Err(e) => {
                 self.record_ytm_public(purpose, &url, None, Some(e.to_string()));
@@ -258,10 +264,90 @@ impl Net {
                 let line = out.split(|b| *b == b'\n').find(|l| !l.iter().all(u8::is_ascii_whitespace)).unwrap_or(&out);
                 let r = parse_resolved(line, &err).inspect_err(|e| self.record_ytm_public(purpose, &url, None, Some(e.to_string())))?;
                 self.record_ytm_public(purpose, &url, Some(200), None);
-                let _ = started;
                 self.ytm.resolved.lock().insert(id.to_string(), r.clone());
                 Ok(r)
             }
+        }
+    }
+
+    /// The song as a file in the audio folder, fetched by yt-dlp itself. This is the way out when the
+    /// audio server will not answer Redshift's own requests: only the songs being played are kept, a
+    /// handful at a time, and the oldest go first.
+    pub(super) fn ytm_audio_file(&self, id: &str) -> Result<PathBuf> {
+        if !crate::util::valid_video_id(id) {
+            return Err(Error::Network("not a YouTube Music song".into()));
+        }
+        self.require_ytm()?;
+        let dir = self.ytm.cache_dir.read().clone().ok_or_else(|| Error::Network("there is no folder to keep the song in".into()))?.join("audio");
+        let lock = {
+            let mut map = self.ytm.downloads.lock();
+            if map.len() > 64 {
+                map.clear();
+            }
+            map.entry(id.to_string()).or_default().clone()
+        };
+        let _one_at_a_time = lock.lock();
+        let target = dir.join(format!("{id}.m4a"));
+        if target.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            return Ok(target);
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| Error::Network(format!("could not make the audio folder: {e}")))?;
+        let exe = self.ytdlp_exe()?;
+        let _slot = self.ytm.slot();
+        let mut args: Vec<String> = ["--ignore-config", "--force-ipv4", "--no-playlist", "--no-colors", "--no-progress", "-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/140", "-o"].iter().map(|s| s.to_string()).collect();
+        args.push(dir.join(format!("{id}.%(ext)s")).to_string_lossy().into_owned());
+        if let Some(c) = self.ytm.cache_dir.read().clone() {
+            args.push("--cache-dir".into());
+            args.push(c.to_string_lossy().into_owned());
+        }
+        if let Some(d) = self.ytm.deno.read().clone().filter(|d| d.is_file()) {
+            args.push("--js-runtimes".into());
+            args.push(format!("deno:{}", d.to_string_lossy()));
+        }
+        let url = format!("https://music.youtube.com/watch?v={id}");
+        args.push(url.clone());
+        let started = std::time::Instant::now();
+        let (out, err, ok) = match run(&exe, &args, DOWNLOAD_TIMEOUT) {
+            Ok(r) => r,
+            Err(e) => {
+                self.record_ytm_public("YouTube Music: song (fetched by yt-dlp)", &url, None, Some(e.to_string()));
+                return Err(e);
+            }
+        };
+        let _ = out;
+        if !ok {
+            let msg = friendly_error(&err);
+            self.save_debug("audio-download", &serde_json::json!({"id": id}), 0, &err.chars().rev().take(1500).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+            self.record_ytm_public("YouTube Music: song (fetched by yt-dlp)", &url, None, Some(msg.clone()));
+            return Err(Error::Network(msg));
+        }
+        if !target.is_file() {
+            // yt-dlp named it by what it found; take the finished file for this song.
+            let found = std::fs::read_dir(&dir).ok().and_then(|rd| {
+                rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| {
+                    let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    n.starts_with(&format!("{id}.")) && !n.ends_with(".part") && !n.ends_with(".ytdl")
+                })
+            });
+            match found {
+                Some(p) => std::fs::rename(&p, &target).map_err(|e| Error::Network(e.to_string()))?,
+                None => {
+                    self.save_debug("audio-download", &serde_json::json!({"id": id}), 0, &err.chars().take(1500).collect::<String>());
+                    let msg = "yt-dlp finished but saved no audio".to_string();
+                    self.record_ytm_public("YouTube Music: song (fetched by yt-dlp)", &url, None, Some(msg.clone()));
+                    return Err(Error::Network(msg));
+                }
+            }
+        }
+        self.record_ytm_public(&format!("YouTube Music: song (fetched by yt-dlp, {:.1} s)", started.elapsed().as_secs_f32()), &url, Some(200), None);
+        prune_audio(&dir, &target);
+        Ok(target)
+    }
+
+    /// Deletes the songs yt-dlp saved (Settings > Forget remembered songs).
+    pub fn ytm_forget_audio(&self) {
+        if let Some(c) = self.ytm.cache_dir.read().clone() {
+            let _ = std::fs::remove_dir_all(c.join("audio"));
         }
     }
 
@@ -280,6 +366,13 @@ impl Net {
         }
         let me = self.clone();
         std::thread::spawn(move || {
+            if me.ytm.blocked.load(std::sync::atomic::Ordering::Relaxed) {
+                // The audio server refuses Redshift's own requests, so the next song is fetched by yt-dlp now.
+                if let Some(id) = ids.into_iter().next() {
+                    let _ = me.ytm_audio_file(&id);
+                }
+                return;
+            }
             for id in ids.into_iter().take(2) {
                 let _ = me.ytm_resolve(&id, false);
             }

@@ -201,6 +201,46 @@ fn nothing_is_fetched_from_the_archive_while_online_features_are_off() {
 
 /// A stand-in for yt-dlp that prints the details of a song whose audio is at `stream`, and notes
 /// each time it is run.
+/// Answers 403 to a range in a header and serves one given in the address (`&range=a-b`), as YouTube's does for some addresses.
+#[cfg(unix)]
+fn server_query_range(audio: Vec<u8>) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    let audio = Arc::new(audio);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let (audio, h) = (audio.clone(), h.clone());
+            std::thread::spawn(move || {
+                let mut data = Vec::new();
+                let mut buf = [0u8; 2048];
+                while !data.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => data.extend_from_slice(&buf[..n]),
+                    }
+                }
+                h.fetch_add(1, Ordering::SeqCst);
+                let text = String::from_utf8_lossy(&data).to_string();
+                let first = text.lines().next().unwrap_or("").to_string();
+                let q = first.split("range=").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|r| r.split_once('-')).map(|(a, b)| (a.parse::<usize>().unwrap_or(0), b.parse::<usize>().unwrap_or(0)));
+                let Some((a, b)) = q else {
+                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                };
+                let b = b.min(audio.len() - 1);
+                let body = &audio[a.min(b)..=b];
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            });
+        }
+    });
+    Server { base, ranges: Arc::new(Mutex::new(Vec::new())), hits }
+}
+
 #[cfg(unix)]
 fn fake_ytdlp(dir: &std::path::Path, stream: &str, audio: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -271,9 +311,22 @@ fn when_the_audio_server_refuses_a_fresh_address_yt_dlp_fetches_the_song() {
 
 #[cfg(unix)]
 #[test]
+fn an_address_that_wants_the_range_in_the_address_plays_without_yt_dlp_fetching() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server_query_range(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap());
+    let mut r = youtube_rig(&s.base, dir.path(), true);
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
+    r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
+    let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
+    assert_eq!(runs.lines().count(), 1, "one lookup and no fetch: {runs}");
+    assert!(!dir.path().join("ytcache/audio/dQw4w9WgXcQ.m4a").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn an_old_address_that_expired_is_looked_up_again_once() {
     let dir = tempfile::tempdir().unwrap();
-    let s = server_failing_first(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4", 1);
+    let s = server_failing_first(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4", 2);
     let mut r = youtube_rig(&s.base, dir.path(), true);
     // The address was found long ago, so a refusal can be an expiry.
     r.net.ytm_resolve("dQw4w9WgXcQ", false).unwrap();

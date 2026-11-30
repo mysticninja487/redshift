@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -60,6 +60,8 @@ pub struct Resolved {
     pub expires: u64,
     /// How it was found, for the diagnostic file: no address values, only their shape.
     pub summary: Value,
+    /// Seconds since 1970 when yt-dlp found it.
+    pub at: u64,
 }
 
 #[derive(Default)]
@@ -77,8 +79,11 @@ pub(super) struct State {
     slots_free: Condvar,
     pub debug_dir: RwLock<Option<PathBuf>>,
     debug_n: AtomicU64,
-    /// Which way of asking yt-dlp (see `ytdlp::STRATEGIES`) last gave a song that played.
-    pub strategy: AtomicUsize,
+    /// The audio server refused an address that was just found, so yt-dlp fetches the songs itself.
+    pub blocked: AtomicBool,
+    /// The audio server answers a range given in the address (`&range=a-b`), not one in a header.
+    pub query_range: AtomicBool,
+    pub downloads: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
 }
 
 /// Holds one of the resolution slots until dropped.
@@ -153,6 +158,14 @@ impl Net {
         *self.ytm.debug_dir.write() = dir;
     }
 
+    /// Pretends the address found for `id` is `secs` old. Never called by the app.
+    #[doc(hidden)]
+    pub fn ytm_age_resolved_for_tests(&self, id: &str, secs: u64) {
+        if let Some(r) = self.ytm.resolved.lock().get_mut(id) {
+            r.at = r.at.saturating_sub(secs);
+        }
+    }
+
     /// Points every YouTube Music request at a server on this computer. Never called by the app.
     #[doc(hidden)]
     pub fn set_ytmusic_base_for_tests(&self, base: &str) {
@@ -164,7 +177,7 @@ impl Net {
         self.ytm.test_base.read().clone().map(|b| format!("{b}/youtubei/v1")).unwrap_or_else(|| API.to_string())
     }
 
-    fn require_ytm(&self) -> Result<()> {
+    pub(super) fn require_ytm(&self) -> Result<()> {
         if !self.enabled() {
             return Err(Error::Offline);
         }
@@ -208,7 +221,7 @@ impl Net {
         log.push_back(RequestRecord { time: super::now_secs(), purpose: purpose.to_string(), host, url, status, bytes, cached: false, error });
     }
 
-    fn save_debug(&self, endpoint: &str, request: &Value, status: u16, body: &str) {
+    pub(super) fn save_debug(&self, endpoint: &str, request: &Value, status: u16, body: &str) {
         let Some(dir) = self.ytm.debug_dir.read().clone() else { return };
         let n = self.ytm.debug_n.fetch_add(1, Ordering::Relaxed);
         if std::fs::create_dir_all(&dir).is_err() {
@@ -385,34 +398,69 @@ impl Net {
     /// it gave earlier has expired or is refused.
     pub fn ytm_stream_open(&self, id: &str, range: Option<(u64, u64)>, log: bool) -> Result<ServerBody> {
         self.require_ytm()?;
-        let tries = super::ytdlp::STRATEGIES.len();
-        let first = self.ytm.strategy.load(Ordering::Relaxed) % tries;
-        let mut attempt = 0;
-        loop {
-            let strat = (first + attempt) % tries;
-            let r = self.ytm_resolve_with(id, attempt > 0, strat)?;
-            let mut body = self.ytm_open_audio(&r, range, log)?;
-            if matches!(body.status, 401 | 403 | 404 | 410) {
-                // Remember what the server said, so a bug report shows why, then ask a different way.
+        if !self.ytm.blocked.load(Ordering::Relaxed) {
+            let mut fresh = false;
+            loop {
+                let r = self.ytm_resolve(id, fresh)?;
+                let mut by_query = self.ytm.query_range.load(Ordering::Relaxed);
+                let mut body = self.ytm_open_audio(&r, range, log, by_query)?;
+                if !by_query && matches!(body.status, 401 | 403) {
+                    // Some addresses only answer when the range is in the address itself: try that once.
+                    let second = self.ytm_open_audio(&r, range, log, true)?;
+                    if matches!(second.status, 200 | 206) {
+                        self.ytm.query_range.store(true, Ordering::Relaxed);
+                        return Ok(second);
+                    }
+                    by_query = true;
+                    let _ = by_query;
+                }
+                if !matches!(body.status, 401 | 403 | 404 | 410) {
+                    return Ok(body);
+                }
+                // Remember what the server said, so a bug report shows why.
                 let mut text = Vec::new();
-                let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut body.reader, 400), &mut text);
-                self.save_debug("audio", &json!({"how": super::ytdlp::STRATEGIES[strat].0, "found": r.summary, "range": range.map(|(a, b)| format!("{a}-{b}"))}), body.status, &String::from_utf8_lossy(&text));
+                let _ = Read::read_to_end(&mut Read::take(&mut body.reader, 400), &mut text);
+                self.save_debug("audio", &json!({"found": r.summary, "range": range.map(|(a, b)| format!("{a}-{b}"))}), body.status, &String::from_utf8_lossy(&text));
                 self.ytm.resolved.lock().remove(id);
-                attempt += 1;
-                if attempt < tries {
+                // An address that is days old may simply have expired: ask once more. One that was
+                // found a moment ago and refused is the server saying no to Redshift itself.
+                let just_found = super::now_secs().saturating_sub(r.at) < 90;
+                if !fresh && !just_found {
+                    fresh = true;
                     continue;
+                }
+                if matches!(body.status, 401 | 403) {
+                    self.ytm.blocked.store(true, Ordering::Relaxed);
+                    break;
                 }
                 return Ok(body);
             }
-            if body.status < 400 {
-                self.ytm.strategy.store(strat, Ordering::Relaxed);
-            }
-            return Ok(body);
         }
+        self.ytm_file_body(id, range)
     }
 
-    fn ytm_open_audio(&self, r: &Resolved, range: Option<(u64, u64)>, log: bool) -> Result<ServerBody> {
+    /// Answers a request for a range of the song from the file yt-dlp fetched.
+    fn ytm_file_body(&self, id: &str, range: Option<(u64, u64)>) -> Result<ServerBody> {
+        use std::io::{Seek, SeekFrom};
+        let path = self.ytm_audio_file(id)?;
+        let mut f = std::fs::File::open(&path).map_err(|e| Error::Network(format!("could not open the saved song: {e}")))?;
+        let len = f.metadata().map_err(|e| Error::Network(e.to_string()))?.len();
+        let (a, b) = range.unwrap_or((0, len.saturating_sub(1)));
+        let content_type = "audio/mp4".to_string();
+        if a >= len {
+            return Ok(ServerBody { status: 416, content_type, total: Some(len), reader: Box::new(std::io::empty()) });
+        }
+        f.seek(SeekFrom::Start(a)).map_err(|e| Error::Network(e.to_string()))?;
+        let take = b.min(len - 1) - a + 1;
+        Ok(ServerBody { status: if range.is_some() { 206 } else { 200 }, content_type, total: Some(len), reader: Box::new(Read::take(f, take)) })
+    }
+
+    fn ytm_open_audio(&self, r: &Resolved, range: Option<(u64, u64)>, log: bool, query_range: bool) -> Result<ServerBody> {
         let mut current = r.url.clone();
+        let by_query = query_range && range.is_some();
+        if let (true, Some((a, b))) = (by_query, range) {
+            current = format!("{current}&range={a}-{b}");
+        }
         let mut redirects = 0;
         let result = (|| -> Result<ServerBody> {
             loop {
@@ -431,7 +479,10 @@ impl Net {
                     req = req.header("User-Agent", USER_AGENT);
                 }
                 req = req.header("Accept", "*/*");
-                if let Some((a, b)) = range {
+                if by_query {
+                    // As the YouTube Music page asks: the range is in the address, and the page is the origin.
+                    req = req.header("Origin", "https://music.youtube.com").header("Referer", "https://music.youtube.com/");
+                } else if let Some((a, b)) = range {
                     req = req.header("Range", &format!("bytes={a}-{b}"));
                 }
                 let resp = req.call().map_err(|e| Error::Network(e.to_string()))?;
@@ -449,6 +500,8 @@ impl Net {
                     .or_else(|| if status == 200 { header("content-length").and_then(|n| n.parse().ok()) } else { None })
                     .or(r.filesize.filter(|_| status == 200 || status == 206));
                 let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
+                // A range given in the address comes back as a plain 200 holding just that range.
+                let status = if by_query && status == 200 { 206 } else { status };
                 return Ok(ServerBody { status, content_type, total, reader: Box::new(reader) });
             }
         })();
