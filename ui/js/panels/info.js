@@ -22,6 +22,9 @@ export function cover(cls = 'i-cover') {
   return { el, set };
 }
 
+/** Text is only written when it differs, so a steady label is not redrawn on every update. */
+const put = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+
 const CODEC = { flac: 'FLAC', opus: 'Opus', mp3: 'MP3', vorbis: 'Vorbis', wav: 'WAV', pcm: 'WAV', aac: 'AAC', alac: 'ALAC' };
 
 export function mount(el) {
@@ -54,26 +57,32 @@ export function mount(el) {
     if (st) await setStationFavourite(st, !isFavStation(st.url));
   }
 
+  // The panel is drawn on every position update; the lines are only rebuilt when their words change.
+  let albumKey = null, techKey = null;
   function render() {
     const t = state.track, idle = !t, live = !idle && isLive();
     el.classList.toggle('is-idle', idle);
     art.el.hidden = !get('info.cover');
     art.set(state.coverUrl);
-    title.textContent = idle ? 'Nothing playing' : t.title || 'Untitled';
-    title.title = title.textContent;
+    put(title, idle ? 'Nothing playing' : t.title || 'Untitled');
+    if (title.title !== title.textContent) title.title = title.textContent;
     heart.hidden = idle;
     infoBtn.hidden = idle || live;
     const fav = live ? isFavStation(state.trackPath) : !!state.trackPath && state.favs.has(state.trackPath);
     heart.classList.toggle('on', fav);
-    heart.setAttribute('aria-pressed', String(fav));
-    heart.title = heart.ariaLabel = live ? (fav ? 'Remove station from favourites' : 'Add station to favourites') : fav ? 'Remove from favourites' : 'Add to favourites';
-    artist.textContent = idle ? '' : t.artist || '';
-    album.replaceChildren(...(idle ? [] : [h('span', { class: 'i-album-name' }, t.album || ''), t.year ? h('span', { class: 'i-year' }, String(t.year)) : null].filter(Boolean)));
+    if (heart.getAttribute('aria-pressed') !== String(fav)) heart.setAttribute('aria-pressed', String(fav));
+    const heartTip = live ? (fav ? 'Remove station from favourites' : 'Add station to favourites') : fav ? 'Remove from favourites' : 'Add to favourites';
+    if (heart.title !== heartTip) heart.title = heart.ariaLabel = heartTip;
+    put(artist, idle ? '' : t.artist || '');
+    const ak = idle ? '' : `${t.album || ''}\n${t.year || ''}`;
+    if (ak !== albumKey) {
+      albumKey = ak;
+      album.replaceChildren(...(idle ? [] : [h('span', { class: 'i-album-name' }, t.album || ''), t.year ? h('span', { class: 'i-year' }, String(t.year)) : null].filter(Boolean)));
+    }
     const idx = state.queue.entries.findIndex((e) => e.id === state.queue.current_entry);
-    pos.textContent = idle || idx < 0 || live ? '' : `${String(idx + 1).padStart(2, '0')} / ${String(state.queue.entries.length).padStart(2, '0')}`;
+    put(pos, idle || idx < 0 || live ? '' : `${String(idx + 1).padStart(2, '0')} / ${String(state.queue.entries.length).padStart(2, '0')}`);
     empty.hidden = !(idle && state.queue.entries.length === 0);
-    tech.replaceChildren();
-    if (idle || !get('info.format')) return;
+    if (idle || !get('info.format')) { if (techKey !== '') { techKey = ''; tech.replaceChildren(); } return; }
     const c = state.queue.current, now = live ? state.player.live : null;
     const bits = [];
     if (live) bits.push({ text: now?.reconnecting ? 'Reconnecting\u2026' : 'LIVE', tone: now?.reconnecting ? 'warn' : 'live' });
@@ -91,7 +100,11 @@ export function mount(el) {
     const rg = state.player.replaygain !== 'off' && !state.player.bit_perfect_mode && get('info.replaygain');
     const db = state.player.replaygain === 'album' ? t.replaygain_album_db ?? t.replaygain_track_db : t.replaygain_track_db ?? t.replaygain_album_db;
     if (rg && db != null) bits.push(`${db > 0 ? '+' : ''}${db.toFixed(1)} dB`);
-    tech.replaceChildren(...bits.map((b) => (typeof b === 'string' ? h('li', null, b) : h('li', { class: `tech-${b.tone}` }, b.text))));
+    const tk = JSON.stringify(bits);
+    if (tk !== techKey) {
+      techKey = tk;
+      tech.replaceChildren(...bits.map((b) => (typeof b === 'string' ? h('li', null, b) : h('li', { class: `tech-${b.tone}` }, b.text))));
+    }
   }
   L.on(['track', 'queue', 'ui', 'player-event', 'favs', 'player', 'radio'], render);
   if (!radio.loaded) refreshStations();

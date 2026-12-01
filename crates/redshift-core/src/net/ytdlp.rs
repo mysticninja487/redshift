@@ -4,14 +4,18 @@
 //! After the person has switched YouTube Music on, the **Set up** button downloads both from their
 //! official GitHub releases into the app's data folder, checks each against the SHA-256 sum the
 //! project publishes next to it, and from then on the **Update** button does the same again.
-//! yt-dlp is run without a shell, never as administrator, with no window, and only to look up
-//! one song at a time; it is never asked to download the audio itself.
+//! yt-dlp is run without a shell, never as administrator, with no window, one song at a time.
+//! It looks a song up and, when YouTube's audio server will not answer Redshift itself, also saves
+//! the song into a small folder (the newest few are kept) which Redshift plays while it arrives.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use parking_lot::{Condvar, Mutex};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -28,7 +32,7 @@ const DENO_MAX: u64 = 160 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(240);
 /// How many songs the audio folder keeps (it holds only what yt-dlp had to fetch itself).
 const AUDIO_KEEP: usize = 6;
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(75);
+pub(super) const RESOLVE_TIMEOUT: Duration = Duration::from_secs(75);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_OUT: u64 = 8 * 1024 * 1024;
 
@@ -77,7 +81,7 @@ pub fn sum_for(text: &str, file: Option<&str>) -> Option<String> {
 
 /// Runs a program with no shell and no window, waiting at most `timeout`. Returns what it wrote to
 /// standard output and the tail of what it wrote to standard error.
-fn run(exe: &Path, args: &[String], timeout: Duration) -> Result<(Vec<u8>, String, bool)> {
+pub(super) fn run(exe: &Path, args: &[String], timeout: Duration) -> Result<(Vec<u8>, String, bool)> {
     let mut cmd = Command::new(exe);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
@@ -163,7 +167,7 @@ fn expiry_of(url: &str) -> u64 {
     url.split(['?', '&', '/']).find_map(|kv| kv.strip_prefix("expire=").and_then(|v| v.parse::<u64>().ok())).filter(|e| *e > now).unwrap_or(now + 3600)
 }
 
-fn parse_resolved(line: &[u8], warnings: &str) -> Result<Resolved> {
+pub(super) fn parse_resolved(line: &[u8], warnings: &str) -> Result<Resolved> {
     let v: Value = serde_json::from_slice(line).map_err(|_| Error::Network("yt-dlp did not return the song's details".into()))?;
     let url = v.get("url").and_then(Value::as_str).ok_or_else(|| Error::Network("yt-dlp found no audio address for that song".into()))?.to_string();
     let headers = v
@@ -200,8 +204,234 @@ fn parse_resolved(line: &[u8], warnings: &str) -> Result<Resolved> {
     })
 }
 
+/// A song yt-dlp is saving into the audio folder. The file grows while it is played from.
+pub(super) struct Fetch {
+    dir: PathBuf,
+    id: String,
+    st: Mutex<FetchState>,
+    cv: Condvar,
+    logged: AtomicBool,
+    started: Instant,
+}
+
+#[derive(Default)]
+struct FetchState {
+    /// How large the finished file will be, when yt-dlp said so.
+    total: Option<u64>,
+    /// yt-dlp has told what it found.
+    info: bool,
+    done: bool,
+    /// A plain-words reason, and the end of what yt-dlp complained about.
+    error: Option<(String, String)>,
+    secs: f32,
+}
+
+/// A song that stops growing for this long is given up on.
+const STALL: Duration = Duration::from_secs(45);
+
+impl Fetch {
+    fn new(dir: PathBuf, id: &str) -> Self {
+        Self { dir, id: id.to_string(), st: Mutex::new(FetchState::default()), cv: Condvar::new(), logged: AtomicBool::new(false), started: Instant::now() }
+    }
+
+    fn final_path(&self) -> PathBuf {
+        self.dir.join(format!("{}.m4a", self.id))
+    }
+
+    pub(super) fn part_path(&self) -> PathBuf {
+        self.dir.join(format!("{}.m4a.part", self.id))
+    }
+
+    /// The file as it is now: the finished one, else the one still being written.
+    pub(super) fn path(&self) -> PathBuf {
+        let f = self.final_path();
+        if f.is_file() { f } else { self.part_path() }
+    }
+
+    fn size_now(&self) -> u64 {
+        std::fs::metadata(self.final_path()).or_else(|_| std::fs::metadata(self.part_path())).map(|m| m.len()).unwrap_or(0)
+    }
+
+    fn finish_from_disk(&self) {
+        let mut s = self.st.lock();
+        s.info = true;
+        s.done = true;
+        s.total = Some(self.size_now());
+        self.logged.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.st.lock().error.is_some()
+    }
+
+    pub(super) fn is_done(&self) -> bool {
+        self.st.lock().done
+    }
+
+    pub(super) fn failure_detail(&self) -> Option<String> {
+        self.st.lock().error.as_ref().map(|(_, tail)| tail.clone()).filter(|t| !t.is_empty())
+    }
+
+    /// Calls `log` once with how long it all took, when the file is complete.
+    pub(super) fn note_finished(&self, log: impl FnOnce(f32)) {
+        let s = self.st.lock();
+        if s.done && s.error.is_none() && !self.logged.swap(true, Ordering::Relaxed) {
+            let secs = s.secs;
+            drop(s);
+            log(secs);
+        }
+    }
+
+    /// Waits until yt-dlp has said what the song is (or has stopped).
+    fn wait_for_info(&self, limit: Duration) -> Result<()> {
+        let mut s = self.st.lock();
+        let until = Instant::now() + limit;
+        while !s.info && !s.done && s.error.is_none() {
+            if self.cv.wait_until(&mut s, until).timed_out() {
+                return Err(Error::Network("yt-dlp took too long. YouTube may be slow or blocking this connection".into()));
+            }
+        }
+        match &s.error {
+            Some((msg, _)) => Err(Error::Network(msg.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// The size the finished file will have, waiting for the end of the download when yt-dlp did not say.
+    pub(super) fn total(&self) -> Result<u64> {
+        if let Some(t) = self.st.lock().total.filter(|t| *t > 0) {
+            return Ok(t);
+        }
+        self.wait_for(u64::MAX)?;
+        let len = self.size_now();
+        if len == 0 { Err(Error::Network("yt-dlp saved no audio".into())) } else { Ok(len) }
+    }
+
+    /// Waits until the first `upto` bytes of the file are there, or the download has ended.
+    pub(super) fn wait_for(&self, upto: u64) -> Result<()> {
+        let (mut seen, mut grew) = (0u64, Instant::now());
+        loop {
+            let (done, err) = {
+                let s = self.st.lock();
+                (s.done, s.error.clone())
+            };
+            let len = self.size_now();
+            if len >= upto {
+                return Ok(());
+            }
+            if let Some((msg, _)) = err {
+                return Err(Error::Network(msg));
+            }
+            if done {
+                return Ok(());
+            }
+            if len > seen {
+                seen = len;
+                grew = Instant::now();
+            } else if grew.elapsed() > STALL {
+                return Err(Error::Network("the song stopped arriving from YouTube".into()));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Starts yt-dlp. Its output is read on other threads; this one is free again at once.
+    fn spawn(self: &Arc<Self>, exe: &Path, args: &[String]) -> Result<()> {
+        let mut cmd = Command::new(exe);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = cmd.spawn().map_err(|e| Error::Network(format!("could not start yt-dlp: {e}")))?;
+        let out = child.stdout.take().ok_or_else(|| Error::Network("no output".into()))?;
+        let mut err = child.stderr.take().ok_or_else(|| Error::Network("no output".into()))?;
+        let me = self.clone();
+        let t_out = std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut r = std::io::BufReader::new(out);
+            // The first line is the song's details, printed before the download starts.
+            let mut line = Vec::new();
+            if r.by_ref().take(MAX_OUT).read_until(b'\n', &mut line).is_ok() {
+                let v: Option<Value> = serde_json::from_slice(&line).ok();
+                let size = v.as_ref().and_then(|v| v.get("filesize").and_then(Value::as_u64).or_else(|| v.get("filesize_approx").and_then(Value::as_f64).map(|x| x as u64)));
+                let mut s = me.st.lock();
+                s.total = size.filter(|n| *n > 0);
+                s.info = true;
+                me.cv.notify_all();
+            }
+            let _ = std::io::copy(&mut r, &mut std::io::sink());
+        });
+        let t_err = std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = (&mut err).take(256 * 1024).read_to_end(&mut b);
+            let _ = std::io::copy(&mut err, &mut std::io::sink());
+            String::from_utf8_lossy(&b).into_owned()
+        });
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let (mut seen, mut grew) = (0u64, Instant::now());
+            let outcome: std::result::Result<bool, String> = loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Ok(st.success()),
+                    Ok(None) => {}
+                    Err(e) => break Err(e.to_string()),
+                }
+                let len = me.size_now();
+                if len > seen {
+                    seen = len;
+                    grew = Instant::now();
+                }
+                let info = me.st.lock().info;
+                // Finding the song may take a while; once it is being saved it must keep arriving.
+                if me.started.elapsed() > DOWNLOAD_TIMEOUT || (info && grew.elapsed() > STALL) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err("yt-dlp took too long. YouTube may be slow or blocking this connection".into());
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            };
+            let _ = t_out.join();
+            let stderr = t_err.join().unwrap_or_default();
+            let tail: String = stderr.chars().rev().take(1500).collect::<Vec<_>>().into_iter().rev().collect();
+            let result: std::result::Result<(), (String, String)> = match outcome {
+                Ok(true) => {
+                    if !me.final_path().is_file() {
+                        // yt-dlp named it by what it found; take the finished file for this song.
+                        let found = std::fs::read_dir(&me.dir).ok().and_then(|rd| {
+                            rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| {
+                                let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                                n.starts_with(&format!("{}.", me.id)) && !n.ends_with(".part") && !n.ends_with(".ytdl")
+                            })
+                        });
+                        if let Some(p) = found {
+                            let _ = std::fs::rename(&p, me.final_path());
+                        }
+                    }
+                    if me.final_path().is_file() { Ok(()) } else { Err(("yt-dlp finished but saved no audio".to_string(), tail)) }
+                }
+                Ok(false) => Err((friendly_error(&stderr), tail)),
+                Err(msg) => Err((msg, tail)),
+            };
+            let mut s = me.st.lock();
+            s.secs = me.started.elapsed().as_secs_f32();
+            match result {
+                Ok(()) => s.done = true,
+                Err(e) => {
+                    let _ = std::fs::remove_file(me.part_path());
+                    let _ = std::fs::remove_file(me.final_path());
+                    s.error = Some(e);
+                }
+            }
+            me.cv.notify_all();
+        });
+        Ok(())
+    }
+}
+
 impl Net {
-    fn ytdlp_exe(&self) -> Result<PathBuf> {
+    pub(super) fn ytdlp_exe(&self) -> Result<PathBuf> {
         let p = self.ytm.ytdlp.read().clone().ok_or_else(|| Error::Network("yt-dlp is not set up. Use Set up in Settings > Online > YouTube Music".into()))?;
         if !p.is_file() {
             return Err(Error::Network("yt-dlp is not set up. Use Set up in Settings > Online > YouTube Music".into()));
@@ -270,10 +500,11 @@ impl Net {
         }
     }
 
-    /// The song as a file in the audio folder, fetched by yt-dlp itself. This is the way out when the
-    /// audio server will not answer Redshift's own requests: only the songs being played are kept, a
-    /// handful at a time, and the oldest go first.
-    pub(super) fn ytm_audio_file(&self, id: &str) -> Result<PathBuf> {
+    /// The song as a file in the audio folder, fetched by yt-dlp itself, one program run that finds the
+    /// song and saves it. Returns as soon as yt-dlp has said what the song is; the file keeps growing
+    /// while it plays. This is the way for songs when the audio server will not answer Redshift's own
+    /// requests: only the songs being played are kept, a handful at a time, and the oldest go first.
+    pub(super) fn ytm_fetch(&self, id: &str) -> Result<Arc<Fetch>> {
         if !crate::util::valid_video_id(id) {
             return Err(Error::Network("not a YouTube Music song".into()));
         }
@@ -287,14 +518,25 @@ impl Net {
             map.entry(id.to_string()).or_default().clone()
         };
         let _one_at_a_time = lock.lock();
-        let target = dir.join(format!("{id}.m4a"));
+        if let Some(f) = self.ytm.fetches.lock().get(id).filter(|f| !f.failed()) {
+            return Ok(f.clone());
+        }
+        let fetch = Arc::new(Fetch::new(dir.clone(), id));
+        let target = fetch.final_path();
         if target.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-            return Ok(target);
+            // Kept from earlier: finished.
+            fetch.finish_from_disk();
+            self.ytm.fetches.lock().insert(id.to_string(), fetch.clone());
+            return Ok(fetch);
         }
         std::fs::create_dir_all(&dir).map_err(|e| Error::Network(format!("could not make the audio folder: {e}")))?;
+        // Whatever an earlier run left half done is dropped, not carried on.
+        let _ = std::fs::remove_file(fetch.part_path());
+        let _ = std::fs::remove_file(dir.join(format!("{id}.m4a.ytdl")));
+        prune_audio(&dir, &target);
         let exe = self.ytdlp_exe()?;
-        let _slot = self.ytm.slot();
-        let mut args: Vec<String> = ["--ignore-config", "--force-ipv4", "--no-playlist", "--no-colors", "--no-progress", "-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/140", "-o"].iter().map(|s| s.to_string()).collect();
+        let slot = self.ytm.slot();
+        let mut args: Vec<String> = ["--ignore-config", "--force-ipv4", "--no-playlist", "--no-colors", "--no-progress", "--dump-json", "--no-simulate", "-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/140", "-o"].iter().map(|s| s.to_string()).collect();
         args.push(dir.join(format!("{id}.%(ext)s")).to_string_lossy().into_owned());
         if let Some(c) = self.ytm.cache_dir.read().clone() {
             args.push("--cache-dir".into());
@@ -306,52 +548,45 @@ impl Net {
         }
         let url = format!("https://music.youtube.com/watch?v={id}");
         args.push(url.clone());
-        let started = std::time::Instant::now();
-        let (out, err, ok) = match run(&exe, &args, DOWNLOAD_TIMEOUT) {
-            Ok(r) => r,
+        let started = Instant::now();
+        fetch.spawn(&exe, &args)?;
+        self.ytm.fetches.lock().insert(id.to_string(), fetch.clone());
+        let ready = fetch.wait_for_info(RESOLVE_TIMEOUT);
+        drop(slot);
+        let purpose = format!("YouTube Music: find song (via yt-dlp, {:.1} s)", started.elapsed().as_secs_f32());
+        match ready {
+            Ok(()) => {
+                self.record_ytm_public(&purpose, &url, Some(200), None);
+                Ok(fetch)
+            }
             Err(e) => {
-                self.record_ytm_public("YouTube Music: song (fetched by yt-dlp)", &url, None, Some(e.to_string()));
-                return Err(e);
-            }
-        };
-        let _ = out;
-        if !ok {
-            let msg = friendly_error(&err);
-            self.save_debug("audio-download", &serde_json::json!({"id": id}), 0, &err.chars().rev().take(1500).collect::<Vec<_>>().into_iter().rev().collect::<String>());
-            self.record_ytm_public("YouTube Music: song (fetched by yt-dlp)", &url, None, Some(msg.clone()));
-            return Err(Error::Network(msg));
-        }
-        if !target.is_file() {
-            // yt-dlp named it by what it found; take the finished file for this song.
-            let found = std::fs::read_dir(&dir).ok().and_then(|rd| {
-                rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| {
-                    let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    n.starts_with(&format!("{id}.")) && !n.ends_with(".part") && !n.ends_with(".ytdl")
-                })
-            });
-            match found {
-                Some(p) => std::fs::rename(&p, &target).map_err(|e| Error::Network(e.to_string()))?,
-                None => {
-                    self.save_debug("audio-download", &serde_json::json!({"id": id}), 0, &err.chars().take(1500).collect::<String>());
-                    let msg = "yt-dlp finished but saved no audio".to_string();
-                    self.record_ytm_public("YouTube Music: song (fetched by yt-dlp)", &url, None, Some(msg.clone()));
-                    return Err(Error::Network(msg));
-                }
+                self.ytm_note_fetch_failure(id, &fetch);
+                self.record_ytm_public(&purpose, &url, None, Some(e.to_string()));
+                Err(e)
             }
         }
-        self.record_ytm_public(&format!("YouTube Music: song (fetched by yt-dlp, {:.1} s)", started.elapsed().as_secs_f32()), &url, Some(200), None);
-        prune_audio(&dir, &target);
-        Ok(target)
+    }
+
+    /// Keeps what yt-dlp said when a fetch failed (for the diagnostic file) and forgets the fetch.
+    pub(super) fn ytm_note_fetch_failure(&self, id: &str, fetch: &Arc<Fetch>) {
+        if let Some(tail) = fetch.failure_detail() {
+            self.save_debug("audio-download", &serde_json::json!({"id": id}), 0, &tail);
+        }
+        let mut map = self.ytm.fetches.lock();
+        if map.get(id).is_some_and(|f| Arc::ptr_eq(f, fetch)) {
+            map.remove(id);
+        }
     }
 
     /// Deletes the songs yt-dlp saved (Settings > Forget remembered songs).
     pub fn ytm_forget_audio(&self) {
+        self.ytm.fetches.lock().clear();
         if let Some(c) = self.ytm.cache_dir.read().clone() {
             let _ = std::fs::remove_dir_all(c.join("audio"));
         }
     }
 
-    fn record_ytm_public(&self, purpose: &str, url: &str, status: Option<u16>, error: Option<String>) {
+    pub(super) fn record_ytm_public(&self, purpose: &str, url: &str, status: Option<u16>, error: Option<String>) {
         let mut log = self.log.lock();
         if log.len() >= super::LOG_LEN {
             log.pop_front();
@@ -369,7 +604,7 @@ impl Net {
             if me.ytm.blocked.load(std::sync::atomic::Ordering::Relaxed) {
                 // The audio server refuses Redshift's own requests, so the next song is fetched by yt-dlp now.
                 if let Some(id) = ids.into_iter().next() {
-                    let _ = me.ytm_audio_file(&id);
+                    let _ = me.ytm_fetch(&id);
                 }
                 return;
             }
@@ -588,5 +823,55 @@ mod tests {
         let t = Instant::now();
         let e = run(&p, &[], Duration::from_millis(300)).unwrap_err().to_string();
         assert!(e.contains("too long") && t.elapsed() < Duration::from_secs(5), "{e}");
+    }
+
+    #[test]
+    fn a_song_can_be_read_while_yt_dlp_is_still_saving_it() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("yt-dlp");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\nout=''; prev=''\nfor a in \"$@\"; do if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi; prev=\"$a\"; done\nbase=\"${out%.%(ext)s}\"\necho '{\"url\": \"https://x\", \"ext\": \"m4a\", \"filesize\": 300000, \"http_headers\": {}}'\nhead -c 150000 /dev/zero > \"$base.m4a.part\"\nsleep 1\nhead -c 300000 /dev/zero > \"$base.m4a.part\"\nmv \"$base.m4a.part\" \"$base.m4a\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let n = net(d.path());
+        n.set_ytmusic_tools(Some(exe), None, Some(d.path().join("ytcache")));
+        n.ytm.blocked.store(true, std::sync::atomic::Ordering::Relaxed);
+        let t = Instant::now();
+        let mut first = n.ytm_stream_open(ID, Some((0, 99_999)), false).unwrap();
+        assert!(t.elapsed() < Duration::from_millis(900), "the start did not wait for the whole song: {:?}", t.elapsed());
+        assert_eq!((first.status, first.total), (206, Some(300_000)));
+        let mut buf = Vec::new();
+        first.reader.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf.len(), 100_000);
+        // The end of the song is not there yet: the request waits for it.
+        let mut last = n.ytm_stream_open(ID, Some((299_000, 299_999)), false).unwrap();
+        assert!(t.elapsed() >= Duration::from_millis(900), "it waited for the rest");
+        buf.clear();
+        last.reader.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf.len(), 1000);
+        // The last bytes can be read a moment before yt-dlp has renamed the finished file.
+        let done = d.path().join("ytcache/audio").join(format!("{ID}.m4a"));
+        let by = Instant::now() + Duration::from_secs(5);
+        while !done.is_file() && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(done.is_file());
+        assert!(!d.path().join("ytcache/audio").join(format!("{ID}.m4a.part")).exists());
+    }
+
+    #[test]
+    fn a_failed_save_is_reported_and_leaves_nothing_behind() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("yt-dlp");
+        std::fs::write(&exe, "#!/bin/sh\necho 'ERROR: [youtube] x: Video unavailable' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let n = net(d.path());
+        n.set_ytmusic_tools(Some(exe), None, Some(d.path().join("ytcache")));
+        n.ytm.blocked.store(true, std::sync::atomic::Ordering::Relaxed);
+        let e = n.ytm_stream_open(ID, Some((0, 1023)), false).err().unwrap().to_string();
+        assert!(e.contains("not available"), "{e}");
+        assert!(!d.path().join("ytcache/audio").join(format!("{ID}.m4a")).exists());
     }
 }

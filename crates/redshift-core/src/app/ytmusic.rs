@@ -427,6 +427,8 @@ impl App {
                 st.install.finished = true;
                 match result {
                     Ok(status) => {
+                        // A newer yt-dlp may be let through: ask the audio server directly again.
+                        me.net.ytm_forget_blocked();
                         st.install.status = Some(status);
                         st.install.error = None;
                         st.install.step = "Done".into();
@@ -491,6 +493,44 @@ impl App {
             ));
         }
         out
+    }
+
+    /// Asks YouTube's audio server for the same song in several ways, and looks it up with several of
+    /// YouTube's clients, so the diagnostic file shows what works. Takes about half a minute.
+    pub fn ytmusic_probe(&self) -> Result<Vec<TestStep>> {
+        self.ytmusic_gate()?;
+        let id = "dQw4w9WgXcQ";
+        let report = self.net.ytm_probe(id)?;
+        self.net.ytm_save_probe(&report);
+        let mut out = Vec::new();
+        let word = |v: &Value| -> String {
+            match (v.get("status").and_then(Value::as_u64), v.get("error").and_then(Value::as_str)) {
+                (Some(s), _) => format!("{s}"),
+                (None, Some(e)) => format!("failed ({})", e.chars().take(60).collect::<String>()),
+                _ => "?".into(),
+            }
+        };
+        for c in report["clients"].as_array().into_iter().flatten() {
+            let name = c["client"].as_str().unwrap_or("?").to_string();
+            let secs = c["lookup_secs"].as_f64().unwrap_or(0.0);
+            if let Some(e) = c["error"].as_str() {
+                out.push(TestStep { name, ok: false, detail: format!("lookup {secs:.1} s: {e}") });
+                continue;
+            }
+            let f = &c["found"];
+            let mut ways = Vec::new();
+            let mut worked = false;
+            if let Some(m) = c["direct"].as_object() {
+                for (k, v) in m {
+                    let st = v.get("status").and_then(Value::as_u64);
+                    worked |= matches!(st, Some(200 | 206));
+                    ways.push(format!("{} {}", k.replace('_', " "), word(v)));
+                }
+            }
+            out.push(TestStep { name, ok: worked, detail: format!("lookup {secs:.1} s, {} {}; direct: {}", f["ext"].as_str().unwrap_or("?"), f["acodec"].as_str().unwrap_or("?"), ways.join(", ")) });
+        }
+        out.push(TestStep { name: "Next".into(), ok: true, detail: "Now use Save a diagnostic file and send it".into() });
+        Ok(out)
     }
 
     /// Writes what the last requests returned (and the self-test) into one file the person can send.

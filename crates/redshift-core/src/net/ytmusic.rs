@@ -44,6 +44,9 @@ const RESOLVE_SLOTS: u32 = 2;
 /// How many raw replies are kept for the "save a diagnostic" button.
 const DEBUG_KEEP: u64 = 24;
 
+/// Marks (in yt-dlp's folder) the version of Redshift whose own audio requests were refused.
+const BLOCKED_MARK: &str = "direct-refused";
+
 /// What yt-dlp found out about a song's audio.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolved {
@@ -84,6 +87,8 @@ pub(super) struct State {
     /// The audio server answers a range given in the address (`&range=a-b`), not one in a header.
     pub query_range: AtomicBool,
     pub downloads: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
+    /// Songs yt-dlp is fetching (or has fetched) into the audio folder.
+    pub fetches: Mutex<HashMap<String, std::sync::Arc<super::ytdlp::Fetch>>>,
 }
 
 /// Holds one of the resolution slots until dropped.
@@ -151,6 +156,26 @@ impl Net {
         *self.ytm.deno.write() = deno;
         *self.ytm.cache_dir.write() = cache;
         self.ytm.resolved.lock().clear();
+        // The audio server refused Redshift's own requests on an earlier run of this very version: do not ask again.
+        let known = self.ytm.cache_dir.read().as_ref().and_then(|c| std::fs::read_to_string(c.join(BLOCKED_MARK)).ok()).is_some_and(|v| v.trim() == env!("CARGO_PKG_VERSION"));
+        self.ytm.blocked.store(known, Ordering::Relaxed);
+    }
+
+    /// Remembers (for this version of Redshift) that the audio server refuses its own requests.
+    fn ytm_remember_blocked(&self) {
+        self.ytm.blocked.store(true, Ordering::Relaxed);
+        if let Some(c) = self.ytm.cache_dir.read().clone() {
+            let _ = std::fs::create_dir_all(&c);
+            let _ = std::fs::write(c.join(BLOCKED_MARK), env!("CARGO_PKG_VERSION"));
+        }
+    }
+
+    /// Asks the audio server directly again (the person pressed the test button, or yt-dlp was updated).
+    pub fn ytm_forget_blocked(&self) {
+        self.ytm.blocked.store(false, Ordering::Relaxed);
+        if let Some(c) = self.ytm.cache_dir.read().clone() {
+            let _ = std::fs::remove_file(c.join(BLOCKED_MARK));
+        }
     }
 
     /// Keeps the raw replies of the last requests in this folder (for the diagnostic button).
@@ -219,6 +244,11 @@ impl Net {
             log.pop_front();
         }
         log.push_back(RequestRecord { time: super::now_secs(), purpose: purpose.to_string(), host, url, status, bytes, cached: false, error });
+    }
+
+    /// Keeps the result of the audio check for the diagnostic file.
+    pub fn ytm_save_probe(&self, report: &Value) {
+        self.save_debug("probe", &json!({"id": report.get("id")}), 200, &serde_json::to_string(report).unwrap_or_default());
     }
 
     pub(super) fn save_debug(&self, endpoint: &str, request: &Value, status: u16, body: &str) {
@@ -430,7 +460,7 @@ impl Net {
                     continue;
                 }
                 if matches!(body.status, 401 | 403) {
-                    self.ytm.blocked.store(true, Ordering::Relaxed);
+                    self.ytm_remember_blocked();
                     break;
                 }
                 return Ok(body);
@@ -439,20 +469,42 @@ impl Net {
         self.ytm_file_body(id, range)
     }
 
-    /// Answers a request for a range of the song from the file yt-dlp fetched.
+    /// Answers a request for a range of the song from the file yt-dlp is fetching. The part asked for
+    /// is waited for, so a song starts as soon as its first bytes are in and plays while the rest arrives.
     fn ytm_file_body(&self, id: &str, range: Option<(u64, u64)>) -> Result<ServerBody> {
         use std::io::{Seek, SeekFrom};
-        let path = self.ytm_audio_file(id)?;
+        let content_type = "audio/mp4".to_string();
+        let fetch = self.ytm_fetch(id)?;
+        let total = fetch.total()?;
+        let (a, b) = range.unwrap_or((0, total.saturating_sub(1)));
+        if a >= total {
+            return Ok(ServerBody { status: 416, content_type, total: Some(total), reader: Box::new(std::io::empty()) });
+        }
+        let b = b.min(total - 1);
+        let waited = fetch.wait_for(b + 1);
+        if let Err(e) = &waited {
+            self.ytm_note_fetch_failure(id, &fetch);
+            return Err(Error::Network(e.to_string()));
+        }
+        fetch.note_finished(|secs| self.record_ytm_public(&format!("YouTube Music: song (fetched by yt-dlp, {secs:.1} s in all)"), &format!("https://music.youtube.com/watch?v={id}"), Some(200), None));
+        let path = fetch.path();
         let mut f = std::fs::File::open(&path).map_err(|e| Error::Network(format!("could not open the saved song: {e}")))?;
         let len = f.metadata().map_err(|e| Error::Network(e.to_string()))?.len();
-        let (a, b) = range.unwrap_or((0, len.saturating_sub(1)));
-        let content_type = "audio/mp4".to_string();
+        // The finished file is the truth about the size (the first guess may have been a little off).
+        let total = if fetch.is_done() { len } else { total };
         if a >= len {
-            return Ok(ServerBody { status: 416, content_type, total: Some(len), reader: Box::new(std::io::empty()) });
+            return Ok(ServerBody { status: 416, content_type, total: Some(total), reader: Box::new(std::io::empty()) });
         }
-        f.seek(SeekFrom::Start(a)).map_err(|e| Error::Network(e.to_string()))?;
         let take = b.min(len - 1) - a + 1;
-        Ok(ServerBody { status: if range.is_some() { 206 } else { 200 }, content_type, total: Some(len), reader: Box::new(Read::take(f, take)) })
+        f.seek(SeekFrom::Start(a)).map_err(|e| Error::Network(e.to_string()))?;
+        let status = if range.is_some() { 206 } else { 200 };
+        if take <= 8 << 20 {
+            // A small piece is read now, so no file stays open while yt-dlp renames it.
+            let mut buf = Vec::with_capacity(take as usize);
+            Read::take(&mut f, take).read_to_end(&mut buf).map_err(|e| Error::Network(e.to_string()))?;
+            return Ok(ServerBody { status, content_type, total: Some(total), reader: Box::new(std::io::Cursor::new(buf)) });
+        }
+        Ok(ServerBody { status, content_type, total: Some(total), reader: Box::new(Read::take(f, take)) })
     }
 
     fn ytm_open_audio(&self, r: &Resolved, range: Option<(u64, u64)>, log: bool, query_range: bool) -> Result<ServerBody> {

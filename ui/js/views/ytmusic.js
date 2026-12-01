@@ -305,7 +305,7 @@ export function mountYtmusic(root) {
       h('p', null, 'Redshift stays offline unless you allow it.'),
       button('Go online', async () => { if (await askToGoOnline()) { if (!online().ytmusic) await askToEnableYoutube(); } }, { cls: 'primary' }));
     return h('div', { class: 'rd-gate yt-intro' }, icon('ytmusic', 28), h('h3', null, 'Play from YouTube Music'),
-      h('p', null, 'Browse and search YouTube Music and play its songs here, with your queue, playlists, favourites and stats working the same as for local files. Songs are streamed, never saved. It is lossy audio, and it is not an account: Redshift does not sign in.'),
+      h('p', null, 'Browse and search YouTube Music and play its songs here, with your queue, playlists, favourites and stats working the same as for local files. Songs are streamed; if YouTube refuses that, the song being played is kept in a small folder (the newest six). It is lossy audio, and it is not an account: Redshift does not sign in.'),
       button('Turn on YouTube Music', () => askToEnableYoutube(), { cls: 'primary' }));
   }
 
@@ -317,7 +317,8 @@ export function mountYtmusic(root) {
     let main;
     if (!view || view.status === 'loading') main = skeleton();
     else if (view.status === 'error') main = h('div', { class: 'rd-note is-error' }, h('p', null, `Could not reach YouTube Music: ${view.error}`), button('Try again', () => load(true)));
-    else main = pageView(c, view.page);
+    // The page is built once per load and put back as it was, so nothing in it (the pictures) is redrawn.
+    else main = (view.el ??= pageView(c, view.page));
     body.replaceChildren(...bar.filter(Boolean), main);
     body.scrollTop = keep;
   }
@@ -327,7 +328,11 @@ export function mountYtmusic(root) {
   on('settings', async () => { const was = ready(); if (was) await refreshTools(); if (was && !view) load(); else render(); });
   on('player', settled);
   on('favs', settled);
-  on('ytmusic-tools', async () => { await refreshTools(); render(); });
+  on('ytmusic-tools', async () => {
+    const before = JSON.stringify(tools);
+    await refreshTools();
+    if (JSON.stringify(tools) !== before) render(); // the setup banner is the only thing that can change
+  });
   render();
   if (ready()) refreshTools().then(() => load());
   return { reload: async () => { if (!ready()) { render(); return; } await refreshTools(); if (!view) load(); else render(); } };

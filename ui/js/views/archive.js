@@ -110,10 +110,18 @@ export function mountArchive(root) {
 
   // ---- pieces ----
 
+  /** Pictures that already loaded once, so a screen that is drawn again does not flash empty squares. */
+  const shown = new Set();
+
   function cover(identifier, cls = 'lib-cover', px = COVER.card) {
     const img = h('img', { class: 'cover-img', alt: '', loading: 'lazy', draggable: 'false' });
     const el = h('div', { class: cls }, h('div', { class: 'cover-ph' }, icon('note', 32)), img);
-    if (identifier) { img.onload = () => el.classList.add('has-cover'); img.src = coverUrl(archiveCover(identifier), px) ?? NO_COVER; }
+    if (identifier) {
+      const url = coverUrl(archiveCover(identifier), px) ?? NO_COVER;
+      if (shown.has(url)) el.classList.add('has-cover'); // drawn again: no empty square while it loads
+      img.onload = () => { shown.add(url); el.classList.add('has-cover'); };
+      img.src = url;
+    }
     return el;
   }
 
@@ -242,9 +250,16 @@ export function mountArchive(root) {
     if (detail?.data == null) body.scrollTop = keep;
   }
 
-  on('settings', () => { render(); });
+  let drawnReady = null;
+  on('settings', () => {
+    const now = ready();
+    if (now === drawnReady) return; // nothing this screen shows has changed
+    drawnReady = now;
+    render();
+  });
   on('player', debounce(() => { if (detail?.data) render(); }, 400));
   on('favs', () => { if (detail?.data) render(); });
+  drawnReady = ready();
   render();
   // Opening the screen shows the most downloaded straight away; nothing needs clicking.
   if (ready()) run();

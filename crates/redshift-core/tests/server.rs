@@ -246,7 +246,7 @@ fn fake_ytdlp(dir: &std::path::Path, stream: &str, audio: &std::path::Path) -> s
     use std::os::unix::fs::PermissionsExt;
     // With `-o <template>` it "downloads" the fixture next to it; otherwise it prints a song's details.
     let script = format!(
-        "#!/bin/sh\necho \"$@\" >> '{runs}'\nout=''; prev=''\nfor a in \"$@\"; do if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi; prev=\"$a\"; done\nif [ -n \"$out\" ]; then cp '{audio}' \"${{out%.%(ext)s}}.m4a\"; exit 0; fi\necho '{{\"url\": \"{stream}/videoplayback?expire=4102444800\", \"ext\": \"m4a\", \"acodec\": \"mp4a.40.2\", \"http_headers\": {{\"User-Agent\": \"Fake/1\"}}}}'\n",
+        "#!/bin/sh\necho \"$@\" >> '{runs}'\nout=''; prev=''\nfor a in \"$@\"; do if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi; prev=\"$a\"; done\nif [ -n \"$out\" ]; then base=\"${{out%.%(ext)s}}\"; size=$(wc -c < '{audio}'); echo \"{{\\\"url\\\": \\\"{stream}/videoplayback?expire=4102444800\\\", \\\"ext\\\": \\\"m4a\\\", \\\"filesize\\\": $size, \\\"http_headers\\\": {{}}}}\"; cp '{audio}' \"$base.m4a.part\"; sleep 0.2; mv \"$base.m4a.part\" \"$base.m4a\"; exit 0; fi\necho '{{\"url\": \"{stream}/videoplayback?expire=4102444800\", \"ext\": \"m4a\", \"acodec\": \"mp4a.40.2\", \"http_headers\": {{\"User-Agent\": \"Fake/1\"}}}}'\n",
         runs = dir.join("runs.txt").display(),
         audio = audio.display()
     );
@@ -301,12 +301,25 @@ fn when_the_audio_server_refuses_a_fresh_address_yt_dlp_fetches_the_song() {
     assert_eq!(runs.lines().count(), 2, "one lookup, then one fetch: {runs}");
     assert!(runs.lines().all(|l| l.contains("--force-ipv4")));
     assert!(runs.lines().nth(1).unwrap().contains("-o "), "the second run saved the song");
-    assert!(dir.path().join("ytcache/audio/dQw4w9WgXcQ.m4a").is_file());
+    assert!(runs.lines().nth(1).unwrap().contains("--no-simulate"), "and found it in the same run");
+    // The song can start playing a moment before yt-dlp has renamed the finished file.
+    let saved = dir.path().join("ytcache/audio/dQw4w9WgXcQ.m4a");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !saved.is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(saved.is_file());
     let seen = s.hits.load(Ordering::SeqCst);
     // The next song goes straight to yt-dlp: the audio server is not asked again.
     r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("aaaaaaaaaaa")], 0, true);
     r.wait("the next song to play", |p| p.status() == Status::Playing && p.current_track().is_some_and(|t| t.path.to_string_lossy().contains("aaaaaaaaaaa")));
     assert_eq!(s.hits.load(Ordering::SeqCst), seen, "no more refused requests");
+    drop(r);
+    // And after a restart of the same version, the first song does not ask the audio server either.
+    let mut again = youtube_rig(&s.base, dir.path(), true);
+    again.player.set_queue(vec![redshift_core::util::ytmusic_song_path("bbbbbbbbbbb")], 0, true);
+    again.wait("the song to play after a restart", |p| p.status() == Status::Playing && p.current_track().is_some_and(|t| t.path.to_string_lossy().contains("bbbbbbbbbbb")));
+    assert_eq!(s.hits.load(Ordering::SeqCst), seen, "the refusal was remembered");
 }
 
 #[cfg(unix)]
@@ -320,6 +333,28 @@ fn an_address_that_wants_the_range_in_the_address_plays_without_yt_dlp_fetching(
     let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
     assert_eq!(runs.lines().count(), 1, "one lookup and no fetch: {runs}");
     assert!(!dir.path().join("ytcache/audio/dQw4w9WgXcQ.m4a").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_delivery_check_asks_each_way_and_says_what_came_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server_query_range(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap());
+    let r = youtube_rig(&s.base, dir.path(), true);
+    let report = r.net.ytm_probe("dQw4w9WgXcQ").unwrap();
+    let clients = report["clients"].as_array().unwrap();
+    assert_eq!(clients.len(), 5, "yt-dlp's own choice and four clients");
+    let first = &clients[0];
+    assert_eq!(first["client"], "yt-dlp's choice");
+    let ways = first["direct"].as_object().unwrap();
+    for way in ["range_header_like_yt_dlp", "range_in_address", "user_agent_only", "browser_like", "no_range", "windows_curl"] {
+        assert!(ways.contains_key(way), "{way} was tried");
+    }
+    // This server only answers a range given in the address.
+    assert_eq!(ways["range_in_address"]["status"], 200, "{ways:?}");
+    assert_eq!(ways["range_header_like_yt_dlp"]["status"], 403, "{ways:?}");
+    let text = report.to_string();
+    assert!(!text.contains("expire=") && !text.contains("sig="), "no address values are kept: {text}");
 }
 
 #[cfg(unix)]

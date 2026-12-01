@@ -35,19 +35,23 @@ export function mount(el) {
   el.append(h('div', { class: 'transport' }, main, volWrap));
 
   let volKind = get('transport.volume');
+  /** A button's picture is only swapped when it is a different one: this runs on every position update. */
+  const setIcon = (btn, name, size) => { if (btn.dataset.ic !== name) { btn.dataset.ic = name; btn.replaceChildren(icon(name, size)); } };
+  const setAttr = (el, k, v) => { if (el.getAttribute(k) !== v) el.setAttribute(k, v); };
   function render() {
     const playing = state.player.status === 'playing';
-    play.replaceChildren(icon(playing ? 'pause' : 'play', 26));
-    play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    setIcon(play, playing ? 'pause' : 'play', 26);
+    setAttr(play, 'aria-label', playing ? 'Pause' : 'Play');
     play.classList.toggle('is-playing', playing);
-    shuffle.setAttribute('aria-pressed', String(state.queue.shuffle));
+    setAttr(shuffle, 'aria-pressed', String(state.queue.shuffle));
     const r = state.queue.repeat;
-    repeat.replaceChildren(icon(r === 'one' ? 'repeatOne' : 'repeat', 20));
-    repeat.setAttribute('aria-pressed', String(r !== 'off'));
-    repeat.title = repeat.ariaLabel = REPEAT_LABEL[r] ?? 'Repeat';
+    setIcon(repeat, r === 'one' ? 'repeatOne' : 'repeat', 20);
+    setAttr(repeat, 'aria-pressed', String(r !== 'off'));
+    const rl = REPEAT_LABEL[r] ?? 'Repeat';
+    if (repeat.title !== rl) repeat.title = repeat.ariaLabel = rl;
     const m = state.player.muted;
-    mute.replaceChildren(icon(m || state.player.volume === 0 ? 'mute' : state.player.volume < 0.4 ? 'volumeLow' : 'volume', 20));
-    mute.setAttribute('aria-pressed', String(m));
+    setIcon(mute, m || state.player.volume === 0 ? 'mute' : state.player.volume < 0.4 ? 'volumeLow' : 'volume', 20);
+    setAttr(mute, 'aria-pressed', String(m));
     const k = get('transport.volume');
     if (k !== volKind) { volKind = k; const nv = makeVolume(); vol.replaceWith(nv); vol = nv; }
     vol.set(state.player.volume);

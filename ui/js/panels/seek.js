@@ -11,6 +11,8 @@ import { lifecycle } from './common.js';
 
 export function mount(el) {
   const L = lifecycle();
+  /** Text is only written when it differs, so a steady label is not redrawn every frame. */
+  const put = (el, text) => { if (el.textContent !== text) el.textContent = text; };
   const cur = h('span', { class: 's-cur' }, '0:00');
   const total = h('span', { class: 's-dur', title: 'Click to switch between total and time left' }, '0:00');
   const cv = h('canvas', { class: 's-canvas' });
@@ -51,8 +53,8 @@ export function mount(el) {
   const totalText = (secs) => (isLive() ? 'LIVE' : showLeft() ? `-${fmtTime(Math.max(0, duration() - secs))}` : fmtTime(duration()));
   const setText = () => {
     const secs = scrub != null ? scrub * duration() : position();
-    cur.textContent = fmtTime(secs);
-    total.textContent = totalText(secs);
+    put(cur, fmtTime(secs));
+    put(total, totalText(secs));
     wrap.classList.toggle('is-live', isLive());
     total.classList.toggle('is-live', isLive());
   };
@@ -109,8 +111,8 @@ export function mount(el) {
     }
     if (hover != null && scrub == null && style !== 'ticks') { ctx.strokeStyle = rgba(t.fg, 0.4); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(hover * W, 0); ctx.lineTo(hover * W, H); ctx.stroke(); }
     const secs = scrub != null ? scrub * duration() : position();
-    cur.textContent = fmtTime(secs);
-    total.textContent = totalText(secs);
+    put(cur, fmtTime(secs));
+    put(total, totalText(secs));
     wrap.setAttribute('aria-valuenow', String(Math.round(secs))); wrap.setAttribute('aria-valuemax', String(Math.round(duration())));
     wrap.setAttribute('aria-valuetext', isLive() ? `Live, ${fmtTime(secs)} listened` : `${fmtTime(secs)} of ${fmtTime(duration())}`);
   }

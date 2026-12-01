@@ -32,6 +32,7 @@ pub mod remote_playlist;
 pub mod subsonic;
 pub mod updates;
 pub mod ytdlp;
+mod ytprobe;
 pub mod ytm_parse;
 pub mod ytmusic;
 

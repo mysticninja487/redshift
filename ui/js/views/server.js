@@ -91,10 +91,18 @@ export function mountServer(root) {
 
   const pathsOf = (songs) => songs.map((s) => serverSongPath(s.id));
 
+  /** Pictures that already loaded once, so a screen that is drawn again does not flash empty squares. */
+  const shown = new Set();
+
   function cover(coverId, cls = 'lib-cover', px = COVER.card) {
     const img = h('img', { class: 'cover-img', alt: '', loading: 'lazy', draggable: 'false' });
     const el = h('div', { class: cls }, h('div', { class: 'cover-ph' }, icon('note', 32)), img);
-    if (coverId) { img.onload = () => el.classList.add('has-cover'); img.src = coverUrl(serverCoverPath(coverId), px); }
+    if (coverId) {
+      const url = coverUrl(serverCoverPath(coverId), px);
+      if (shown.has(url)) el.classList.add('has-cover'); // drawn again: no empty square while it loads
+      img.onload = () => { shown.add(url); el.classList.add('has-cover'); };
+      img.src = url;
+    }
     return el;
   }
 

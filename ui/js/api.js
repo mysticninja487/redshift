@@ -92,6 +92,7 @@ export const api = {
   ytmusicInstall: () => invoke('ytmusic_install'),
   ytmusicInstallState: () => invoke('ytmusic_install_state'),
   ytmusicTest: () => invoke('ytmusic_test'),
+  ytmusicProbe: () => invoke('ytmusic_probe'),
   ytmusicSaveDiagnostic: () => invoke('ytmusic_save_diagnostic'),
   ytmusicClearCache: () => invoke('ytmusic_clear_cache'),
   setExclusive: (on) => invoke('set_exclusive', { on }),

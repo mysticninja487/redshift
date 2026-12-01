@@ -541,6 +541,14 @@ export function mountSettings(root) {
       } catch (e) { ytTest.replaceChildren(h('p', { class: 'rd-note is-error' }, String(e?.message ?? e))); }
       ytTestBtn.disabled = false; loadLog();
     });
+    const ytProbeBtn = button('Test song delivery', async () => {
+      ytProbeBtn.disabled = true; ytTest.replaceChildren(h('p', { class: 'hint' }, 'Checking how YouTube hands out audio. This takes about half a minute.'));
+      try {
+        const steps = await api.ytmusicProbe();
+        ytTest.replaceChildren(...steps.map((t) => h('div', { class: `yt-step ${t.ok ? 'is-ok' : 'is-bad'}` }, icon(t.ok ? 'check' : 'close', 14), h('span', { class: 'yt-step-name' }, t.name), h('span', { class: 'yt-step-detail', translate: 'no' }, t.detail))));
+      } catch (e) { ytTest.replaceChildren(h('p', { class: 'rd-note is-error' }, String(e?.message ?? e))); }
+      ytProbeBtn.disabled = false; loadLog();
+    });
     const ytDiagBtn = button('Save a diagnostic file', async () => {
       try { const path = await api.ytmusicSaveDiagnostic(); toast('Saved. It is in the Redshift data folder.'); ytStatus.textContent = `Saved ${path}`; } catch (e) { toast(String(e?.message ?? e), 'error'); }
     });
@@ -570,7 +578,7 @@ export function mountSettings(root) {
       } }), { hint: 'Browse YouTube Music and play its songs as a stream, nothing is saved. It sends music.youtube.com what you search and open, and googlevideo.com a request for the audio, plus your IP address and the name and version of this app, as with any website. No account, sign-in or cookie of yours is used. It goes against YouTube’s terms of service, the audio is lossy (about 128 kbit/s AAC) and it can stop working when YouTube changes something.' }),
       o.ytmusic ? [
         h('p', { class: 'hint' }, 'Playing needs two helper programs that Redshift downloads for you: yt-dlp (finds a song’s audio address) and Deno (lets it solve YouTube’s checks). They come from their GitHub release pages (github.com), are checked against the checksums published there, are kept in this app’s data folder and are never run on anything but YouTube Music requests.'),
-        h('div', { class: 'set-row set-actions' }, ytInstallBtn, ytTestBtn, ytDiagBtn, ytClearBtn),
+        h('div', { class: 'set-row set-actions' }, ytInstallBtn, ytTestBtn, ytProbeBtn, ytDiagBtn, ytClearBtn),
         ytBar, ytStatus, ytTest,
         h('p', { class: 'hint' }, 'If something does not work, press Test YouTube Music: it says which step fails. Save a diagnostic file writes the last replies Redshift got (no account details, there are none) so the problem can be fixed.'),
       ] : null);
