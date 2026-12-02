@@ -154,6 +154,18 @@ impl Net {
         for (n, c) in [None, Some("tv"), Some("android_vr"), Some("ios"), Some("mweb")].into_iter().enumerate() {
             clients.push(self.probe_client(id, c, n == 0));
         }
-        Ok(json!({"id": id, "proxy": proxy_facts(), "clients": clients, "direct_refused_before": self.ytm.blocked.load(std::sync::atomic::Ordering::Relaxed)}))
+        Ok(json!({"id": id, "proxy": proxy_facts(), "ytdlp_debug": self.ytdlp_debug_header(), "clients": clients, "direct_refused_before": self.ytm.blocked.load(std::sync::atomic::Ordering::Relaxed)}))
+    }
+
+    /// What yt-dlp says about itself in verbose mode: its version, and which ways of making web
+    /// requests it has (a browser-like one would explain why only yt-dlp is answered).
+    fn ytdlp_debug_header(&self) -> Value {
+        let Ok(exe) = self.ytdlp_exe() else { return Value::Null };
+        let args: Vec<String> = ["--ignore-config", "-v"].iter().map(|s| s.to_string()).collect();
+        let Ok((out, err, _)) = super::ytdlp::run(&exe, &args, std::time::Duration::from_secs(20)) else { return Value::Null };
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out), err);
+        let keep = ["version", "Request Handlers", "curl_cffi", "Python", "Exe versions", "Optional libraries", "Proxy map", "Plugin"];
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("[debug]") && keep.iter().any(|k| l.contains(k))).take(12).collect();
+        json!(lines)
     }
 }

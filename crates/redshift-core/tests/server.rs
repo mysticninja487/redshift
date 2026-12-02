@@ -270,7 +270,7 @@ fn youtube_rig(base: &str, dir: &std::path::Path, on: bool) -> Rig {
 
 #[cfg(unix)]
 #[test]
-fn a_youtube_music_song_plays_streamed_with_a_length_and_seeks() {
+fn a_youtube_music_song_plays_with_a_length_and_seeks() {
     let dir = tempfile::tempdir().unwrap();
     let s = server(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4");
     let mut r = youtube_rig(&s.base, dir.path(), true);
@@ -284,8 +284,7 @@ fn a_youtube_music_song_plays_streamed_with_a_length_and_seeks() {
     r.wait("pause", |p| p.status() == Status::Paused);
     r.player.seek(0.5);
     r.wait("the seek", |p| (p.position_secs() - 0.5).abs() < 0.1);
-    assert!(!s.ranges.lock().is_empty(), "it was streamed in ranges, not saved");
-    assert_eq!(std::fs::read_to_string(dir.path().join("runs.txt")).unwrap().lines().count(), 1, "the address was found once and reused");
+    assert_eq!(std::fs::read_to_string(dir.path().join("runs.txt")).unwrap().lines().count(), 1, "one yt-dlp run for the first song");
 }
 
 #[cfg(unix)]
@@ -298,10 +297,9 @@ fn when_the_audio_server_refuses_a_fresh_address_yt_dlp_fetches_the_song() {
     r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
     r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
     let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
-    assert_eq!(runs.lines().count(), 2, "one lookup, then one fetch: {runs}");
-    assert!(runs.lines().all(|l| l.contains("--force-ipv4")));
-    assert!(runs.lines().nth(1).unwrap().contains("-o "), "the second run saved the song");
-    assert!(runs.lines().nth(1).unwrap().contains("--no-simulate"), "and found it in the same run");
+    assert_eq!(runs.lines().count(), 1, "one run finds and saves the song: {runs}");
+    assert!(runs.contains("--force-ipv4") && runs.contains("-o "), "it saved the song");
+    assert!(runs.contains("--no-simulate"), "and found it in the same run");
     // The song can start playing a moment before yt-dlp has renamed the finished file.
     let saved = dir.path().join("ytcache/audio/dQw4w9WgXcQ.m4a");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -309,6 +307,12 @@ fn when_the_audio_server_refuses_a_fresh_address_yt_dlp_fetches_the_song() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(saved.is_file());
+    // The refusal is noticed beside the first song's start; wait until it has been written down.
+    let mark = dir.path().join("ytcache/direct-refused");
+    while !mark.is_file() && Instant::now() < deadline + Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(mark.is_file(), "the refusal was remembered");
     let seen = s.hits.load(Ordering::SeqCst);
     // The next song goes straight to yt-dlp: the audio server is not asked again.
     r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("aaaaaaaaaaa")], 0, true);
@@ -324,15 +328,26 @@ fn when_the_audio_server_refuses_a_fresh_address_yt_dlp_fetches_the_song() {
 
 #[cfg(unix)]
 #[test]
-fn an_address_that_wants_the_range_in_the_address_plays_without_yt_dlp_fetching() {
+fn once_the_audio_server_answers_later_songs_are_streamed_not_saved() {
     let dir = tempfile::tempdir().unwrap();
     let s = server_query_range(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap());
     let mut r = youtube_rig(&s.base, dir.path(), true);
     r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
-    r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
+    r.wait("the first song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
     let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
-    assert_eq!(runs.lines().count(), 1, "one lookup and no fetch: {runs}");
-    assert!(!dir.path().join("ytcache/audio/dQw4w9WgXcQ.m4a").exists());
+    assert_eq!(runs.lines().count(), 1, "the first song costs one run, which also gave the address to try: {runs}");
+    // The address is tried beside the first song's start.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while s.hits.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("aaaaaaaaaaa")], 0, true);
+    r.wait("the next song to play", |p| p.status() == Status::Playing && p.current_track().is_some_and(|t| t.path.to_string_lossy().contains("aaaaaaaaaaa")));
+    let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
+    assert_eq!(runs.lines().count(), 2, "one run per song: {runs}");
+    assert!(!runs.lines().nth(1).unwrap().contains("-o "), "the next song was streamed, nothing saved: {runs}");
+    assert!(!dir.path().join("ytcache/audio/aaaaaaaaaaa.m4a").exists());
 }
 
 #[cfg(unix)]
@@ -364,6 +379,7 @@ fn an_old_address_that_expired_is_looked_up_again_once() {
     let s = server_failing_first(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), "audio/mp4", 2);
     let mut r = youtube_rig(&s.base, dir.path(), true);
     // The address was found long ago, so a refusal can be an expiry.
+    r.net.ytm_assume_direct_for_tests();
     r.net.ytm_resolve("dQw4w9WgXcQ", false).unwrap();
     r.net.ytm_age_resolved_for_tests("dQw4w9WgXcQ", 3600);
     r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);

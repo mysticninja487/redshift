@@ -220,6 +220,8 @@ struct FetchState {
     total: Option<u64>,
     /// yt-dlp has told what it found.
     info: bool,
+    /// The first line yt-dlp printed (what it found out about the song).
+    info_line: Option<Vec<u8>>,
     done: bool,
     /// A plain-words reason, and the end of what yt-dlp complained about.
     error: Option<(String, String)>,
@@ -258,6 +260,12 @@ impl Fetch {
         s.done = true;
         s.total = Some(self.size_now());
         self.logged.store(true, Ordering::Relaxed);
+    }
+
+    /// What yt-dlp found out about the song, when it said.
+    pub(super) fn resolved(&self) -> Option<Resolved> {
+        let line = self.st.lock().info_line.clone()?;
+        parse_resolved(&line, "").ok()
     }
 
     pub(super) fn failed(&self) -> bool {
@@ -358,6 +366,7 @@ impl Fetch {
                 let size = v.as_ref().and_then(|v| v.get("filesize").and_then(Value::as_u64).or_else(|| v.get("filesize_approx").and_then(Value::as_f64).map(|x| x as u64)));
                 let mut s = me.st.lock();
                 s.total = size.filter(|n| *n > 0);
+                s.info_line = v.is_some().then_some(line);
                 s.info = true;
                 me.cv.notify_all();
             }
@@ -458,8 +467,17 @@ impl Net {
             }
         }
         let exe = self.ytdlp_exe()?;
+        // One look-up per song at a time: whoever comes second takes the first one's answer.
+        let lock = {
+            let mut map = self.ytm.downloads.lock();
+            if map.len() > 64 {
+                map.clear();
+            }
+            map.entry(id.to_string()).or_default().clone()
+        };
+        let _one_at_a_time = lock.lock();
         let _slot = self.ytm.slot();
-        // Someone else may have found it while this waited for a slot.
+        // Someone else may have found it while this waited.
         if !fresh {
             if let Some(r) = self.ytm.resolved.lock().get(id).filter(|r| usable(r)) {
                 return Ok(r.clone());
@@ -601,15 +619,14 @@ impl Net {
         }
         let me = self.clone();
         std::thread::spawn(move || {
-            if me.ytm.blocked.load(std::sync::atomic::Ordering::Relaxed) {
-                // The audio server refuses Redshift's own requests, so the next song is fetched by yt-dlp now.
-                if let Some(id) = ids.into_iter().next() {
-                    let _ = me.ytm_fetch(&id);
+            if me.ytm.direct_works.load(std::sync::atomic::Ordering::Relaxed) && !me.ytm.blocked.load(std::sync::atomic::Ordering::Relaxed) {
+                for id in ids.into_iter().take(2) {
+                    let _ = me.ytm_resolve(&id, false);
                 }
-                return;
-            }
-            for id in ids.into_iter().take(2) {
-                let _ = me.ytm_resolve(&id, false);
+            } else if let Some(id) = ids.into_iter().next() {
+                // Not known to stream: the first song is fetched by one yt-dlp run, the same one that
+                // playing it would start (a second request for it joins that run).
+                let _ = me.ytm_fetch(&id);
             }
         });
     }

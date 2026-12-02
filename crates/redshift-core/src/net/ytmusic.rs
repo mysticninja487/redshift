@@ -86,6 +86,10 @@ pub(super) struct State {
     pub blocked: AtomicBool,
     /// The audio server answers a range given in the address (`&range=a-b`), not one in a header.
     pub query_range: AtomicBool,
+    /// The audio server answered Redshift's own request for a song, so songs are streamed, not saved.
+    pub direct_works: AtomicBool,
+    /// The first song's address is being tried (once per run), so nobody else tries it too.
+    pub direct_check: AtomicBool,
     pub downloads: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
     /// Songs yt-dlp is fetching (or has fetched) into the audio folder.
     pub fetches: Mutex<HashMap<String, std::sync::Arc<super::ytdlp::Fetch>>>,
@@ -159,6 +163,8 @@ impl Net {
         // The audio server refused Redshift's own requests on an earlier run of this very version: do not ask again.
         let known = self.ytm.cache_dir.read().as_ref().and_then(|c| std::fs::read_to_string(c.join(BLOCKED_MARK)).ok()).is_some_and(|v| v.trim() == env!("CARGO_PKG_VERSION"));
         self.ytm.blocked.store(known, Ordering::Relaxed);
+        self.ytm.direct_works.store(false, Ordering::Relaxed);
+        self.ytm.direct_check.store(false, Ordering::Relaxed);
     }
 
     /// Remembers (for this version of Redshift) that the audio server refuses its own requests.
@@ -173,6 +179,8 @@ impl Net {
     /// Asks the audio server directly again (the person pressed the test button, or yt-dlp was updated).
     pub fn ytm_forget_blocked(&self) {
         self.ytm.blocked.store(false, Ordering::Relaxed);
+        self.ytm.direct_works.store(false, Ordering::Relaxed);
+        self.ytm.direct_check.store(false, Ordering::Relaxed);
         if let Some(c) = self.ytm.cache_dir.read().clone() {
             let _ = std::fs::remove_file(c.join(BLOCKED_MARK));
         }
@@ -189,6 +197,13 @@ impl Net {
         if let Some(r) = self.ytm.resolved.lock().get_mut(id) {
             r.at = r.at.saturating_sub(secs);
         }
+    }
+
+    /// Behaves as if the audio server had already answered Redshift, so songs are streamed. Never called by the app.
+    #[doc(hidden)]
+    pub fn ytm_assume_direct_for_tests(&self) {
+        self.ytm.direct_works.store(true, Ordering::Relaxed);
+        self.ytm.direct_check.store(true, Ordering::Relaxed);
     }
 
     /// Points every YouTube Music request at a server on this computer. Never called by the app.
@@ -424,57 +439,123 @@ impl Net {
         Ok(out)
     }
 
-    /// Opens a song's audio (or the bytes `range`), asking yt-dlp for a fresh address when the one
-    /// it gave earlier has expired or is refused.
+    /// Opens a song's audio (or the bytes `range`).
+    ///
+    /// Until it is known that the audio server answers Redshift itself, a song is fetched by one yt-dlp
+    /// run that saves it while it plays; that same run's answer is what the server is first tried with
+    /// (see [`Net::ytm_check_direct`]), so asking costs no extra run. When the server does answer,
+    /// later songs are only looked up and streamed, with nothing saved.
     pub fn ytm_stream_open(&self, id: &str, range: Option<(u64, u64)>, log: bool) -> Result<ServerBody> {
         self.require_ytm()?;
-        if !self.ytm.blocked.load(Ordering::Relaxed) {
-            let mut fresh = false;
-            loop {
-                let r = self.ytm_resolve(id, fresh)?;
-                let mut by_query = self.ytm.query_range.load(Ordering::Relaxed);
-                let mut body = self.ytm_open_audio(&r, range, log, by_query)?;
-                if !by_query && matches!(body.status, 401 | 403) {
-                    // Some addresses only answer when the range is in the address itself: try that once.
-                    let second = self.ytm_open_audio(&r, range, log, true)?;
-                    if matches!(second.status, 200 | 206) {
-                        self.ytm.query_range.store(true, Ordering::Relaxed);
-                        return Ok(second);
-                    }
-                    by_query = true;
-                    let _ = by_query;
-                }
-                if !matches!(body.status, 401 | 403 | 404 | 410) {
-                    return Ok(body);
-                }
-                // Remember what the server said, so a bug report shows why.
-                let mut text = Vec::new();
-                let _ = Read::read_to_end(&mut Read::take(&mut body.reader, 400), &mut text);
-                self.save_debug("audio", &json!({"found": r.summary, "range": range.map(|(a, b)| format!("{a}-{b}"))}), body.status, &String::from_utf8_lossy(&text));
-                self.ytm.resolved.lock().remove(id);
-                // An address that is days old may simply have expired: ask once more. One that was
-                // found a moment ago and refused is the server saying no to Redshift itself.
-                let just_found = super::now_secs().saturating_sub(r.at) < 90;
-                if !fresh && !just_found {
-                    fresh = true;
-                    continue;
-                }
-                if matches!(body.status, 401 | 403) {
-                    self.ytm_remember_blocked();
-                    break;
-                }
+        if !self.ytm.blocked.load(Ordering::Relaxed) && self.ytm.direct_works.load(Ordering::Relaxed) {
+            if let Some(body) = self.ytm_open_direct(id, range, log)? {
                 return Ok(body);
             }
         }
         self.ytm_file_body(id, range)
     }
 
+    /// Streams the song from the audio server with an address from yt-dlp. `None` when the server
+    /// refuses it: then it is remembered, and the song comes from a yt-dlp download instead.
+    fn ytm_open_direct(&self, id: &str, range: Option<(u64, u64)>, log: bool) -> Result<Option<ServerBody>> {
+        let mut fresh = false;
+        loop {
+            let r = self.ytm_resolve(id, fresh)?;
+            let by_query = self.ytm.query_range.load(Ordering::Relaxed);
+            let mut body = self.ytm_open_audio(&r, range, log, by_query)?;
+            if !by_query && matches!(body.status, 401 | 403) {
+                // Some addresses only answer when the range is in the address itself: try that once.
+                let second = self.ytm_open_audio(&r, range, log, true)?;
+                if matches!(second.status, 200 | 206) {
+                    self.ytm.query_range.store(true, Ordering::Relaxed);
+                    return Ok(Some(second));
+                }
+            }
+            if !matches!(body.status, 401 | 403 | 404 | 410) {
+                return Ok(Some(body));
+            }
+            // Remember what the server said, so a bug report shows why.
+            let mut text = Vec::new();
+            let _ = Read::read_to_end(&mut Read::take(&mut body.reader, 400), &mut text);
+            self.save_debug("audio", &json!({"found": r.summary, "range": range.map(|(a, b)| format!("{a}-{b}"))}), body.status, &String::from_utf8_lossy(&text));
+            self.ytm.resolved.lock().remove(id);
+            // An address that is days old may simply have expired: ask once more. One that was
+            // found a moment ago and refused is the server saying no to Redshift itself.
+            let just_found = super::now_secs().saturating_sub(r.at) < 90;
+            if !fresh && !just_found {
+                fresh = true;
+                continue;
+            }
+            if matches!(body.status, 401 | 403) {
+                self.ytm.direct_works.store(false, Ordering::Relaxed);
+                self.ytm_remember_blocked();
+                return Ok(None);
+            }
+            return Ok(Some(body));
+        }
+    }
+
+    /// Tries the address yt-dlp found for a song, once per run of Redshift. If the audio server
+    /// answers, later songs are streamed; if it refuses, that is remembered. Runs beside the wait for
+    /// the song's own first bytes, so it costs no time.
+    fn ytm_check_direct(&self, id: &str, r: &Resolved) {
+        let st = &self.ytm;
+        if st.blocked.load(Ordering::Relaxed) || st.direct_works.load(Ordering::Relaxed) || st.direct_check.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let mut query = st.query_range.load(Ordering::Relaxed);
+        let mut last = None;
+        for _ in 0..2 {
+            match self.ytm_open_audio(r, Some((0, 1023)), false, query) {
+                Ok(mut b) if matches!(b.status, 200 | 206) => {
+                    // Read a little: an empty answer is as good as a refusal.
+                    let mut buf = Vec::new();
+                    let _ = Read::read_to_end(&mut Read::take(&mut b.reader, 1024), &mut buf);
+                    if !buf.is_empty() {
+                        st.query_range.store(query, Ordering::Relaxed);
+                        st.resolved.lock().insert(id.to_string(), r.clone());
+                        st.direct_works.store(true, Ordering::Relaxed);
+                        self.record_ytm_public("YouTube Music: the audio server answers Redshift (later songs are streamed)", "https://music.youtube.com/", Some(b.status), None);
+                        return;
+                    }
+                    last = Some(b.status);
+                }
+                Ok(mut b) => {
+                    let mut text = Vec::new();
+                    let _ = Read::read_to_end(&mut Read::take(&mut b.reader, 400), &mut text);
+                    self.save_debug("audio", &json!({"found": r.summary, "range": "0-1023", "in_address": query}), b.status, &String::from_utf8_lossy(&text));
+                    last = Some(b.status);
+                }
+                Err(_) => {
+                    // Not an answer from the server (the network failed): look again with the next song.
+                    st.direct_check.store(false, Ordering::Release);
+                    return;
+                }
+            }
+            query = !query;
+        }
+        self.record_ytm_public(&format!("YouTube Music: the audio server refuses Redshift ({}); songs are fetched by yt-dlp", last.map_or("no answer".to_string(), |s| s.to_string())), "https://music.youtube.com/", last, None);
+        self.ytm_remember_blocked();
+    }
+
     /// Answers a request for a range of the song from the file yt-dlp is fetching. The part asked for
     /// is waited for, so a song starts as soon as its first bytes are in and plays while the rest arrives.
     fn ytm_file_body(&self, id: &str, range: Option<(u64, u64)>) -> Result<ServerBody> {
-        use std::io::{Seek, SeekFrom};
         let content_type = "audio/mp4".to_string();
         let fetch = self.ytm_fetch(id)?;
+        let unknown = !self.ytm.blocked.load(Ordering::Relaxed) && !self.ytm.direct_works.load(Ordering::Relaxed);
+        let found = if unknown { fetch.resolved() } else { None };
+        // While the song's first bytes are awaited, see whether the audio server would have answered Redshift.
+        std::thread::scope(|sc| {
+            if let Some(r) = &found {
+                sc.spawn(move || self.ytm_check_direct(id, r));
+            }
+            self.ytm_serve_file(id, range, &fetch, content_type)
+        })
+    }
+
+    fn ytm_serve_file(&self, id: &str, range: Option<(u64, u64)>, fetch: &std::sync::Arc<super::ytdlp::Fetch>, content_type: String) -> Result<ServerBody> {
+        use std::io::{Seek, SeekFrom};
         let total = fetch.total()?;
         let (a, b) = range.unwrap_or((0, total.saturating_sub(1)));
         if a >= total {
@@ -483,7 +564,7 @@ impl Net {
         let b = b.min(total - 1);
         let waited = fetch.wait_for(b + 1);
         if let Err(e) = &waited {
-            self.ytm_note_fetch_failure(id, &fetch);
+            self.ytm_note_fetch_failure(id, fetch);
             return Err(Error::Network(e.to_string()));
         }
         fetch.note_finished(|secs| self.record_ytm_public(&format!("YouTube Music: song (fetched by yt-dlp, {secs:.1} s in all)"), &format!("https://music.youtube.com/watch?v={id}"), Some(200), None));
