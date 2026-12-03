@@ -103,6 +103,8 @@ impl Net {
         let mut out = serde_json::Map::new();
         out.insert("range_header_like_yt_dlp".into(), self.probe_get(&r.url, &[("User-Agent", ua), ("Accept", "*/*"), ("Accept-Language", lang), ("Range", "bytes=0-1023")]));
         out.insert("range_in_address".into(), self.probe_get(&format!("{}&range=0-1023", r.url), &[("User-Agent", ua), ("Accept", "*/*"), ("Origin", "https://music.youtube.com"), ("Referer", "https://music.youtube.com/")]));
+        out.insert("followed_range_in_address".into(), self.probe_followed(r, true));
+        out.insert("followed_range_header".into(), self.probe_followed(r, false));
         if all {
             out.insert("user_agent_only".into(), self.probe_get(&r.url, &[("User-Agent", ua), ("Range", "bytes=0-1023")]));
             out.insert("browser_like".into(), self.probe_get(&r.url, &[("User-Agent", UA), ("Accept", "*/*"), ("Accept-Language", lang), ("Origin", "https://music.youtube.com"), ("Referer", "https://music.youtube.com/"), ("Sec-Fetch-Dest", "empty"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Site", "cross-site"), ("Range", "bytes=0-1023")]));
@@ -150,11 +152,47 @@ impl Net {
     /// The whole check for one song. Takes about half a minute.
     pub fn ytm_probe(&self, id: &str) -> Result<Value> {
         self.require_ytm()?;
+        // Redshift's own lookup first (about a second each): which clients get an address the audio server answers.
+        let native: Vec<Value> = ["visionos", "ios_producer", "android_vr", "android", "ios"].into_iter().map(|n| self.probe_native(id, n)).collect();
         let mut clients = Vec::new();
-        for (n, c) in [None, Some("tv"), Some("android_vr"), Some("ios"), Some("mweb")].into_iter().enumerate() {
+        for (n, c) in [None, Some("visionos")].into_iter().enumerate() {
             clients.push(self.probe_client(id, c, n == 0));
         }
-        Ok(json!({"id": id, "proxy": proxy_facts(), "ytdlp_debug": self.ytdlp_debug_header(), "clients": clients, "direct_refused_before": self.ytm.blocked.load(std::sync::atomic::Ordering::Relaxed)}))
+        Ok(json!({"id": id, "proxy": proxy_facts(), "ytdlp_debug": self.ytdlp_debug_header(), "native": native, "clients": clients, "direct_refused_before": self.ytm.blocked.load(std::sync::atomic::Ordering::Relaxed)}))
+    }
+
+    /// One request for the first kilobyte the way the player does it (redirects followed), saying what the audio server answered in the end.
+    fn probe_followed(&self, r: &Resolved, query: bool) -> Value {
+        let started = Instant::now();
+        match self.ytm_open_audio(r, Some((0, 1023)), false, query) {
+            Ok(mut b) => {
+                let mut buf = Vec::new();
+                let _ = Read::read_to_end(&mut Read::take(&mut b.reader, 1024), &mut buf);
+                json!({"status": b.status, "bytes": buf.len(), "ms": started.elapsed().as_millis() as u64, "content_type": b.content_type})
+            }
+            Err(e) => json!({"error": e.to_string(), "ms": started.elapsed().as_millis() as u64}),
+        }
+    }
+
+    /// Looks the song up with Redshift's own request as one client and tries what the audio server says to the address.
+    fn probe_native(&self, id: &str, name: &str) -> Value {
+        let Some(c) = super::ytnative::native_client(name) else { return json!({"client": name, "error": "unknown client"}) };
+        let started = Instant::now();
+        let found = self.ytm_native_resolve(id, &c);
+        let ms = started.elapsed().as_millis() as u64;
+        match found {
+            Err(e) => json!({"client": name, "lookup_ms": ms, "error": e.to_string()}),
+            Ok(r) => {
+                let mut ways = serde_json::Map::new();
+                for (ua_name, ua) in [("browser_ua", super::ytnative::BROWSER_UA), ("client_ua", c.ua)] {
+                    let mut t = r.clone();
+                    t.headers = vec![("User-Agent".into(), ua.into()), ("Accept-Language".into(), "en-US,en;q=0.5".into())];
+                    ways.insert(format!("{ua_name}_range_in_address"), self.probe_followed(&t, true));
+                    ways.insert(format!("{ua_name}_range_header"), self.probe_followed(&t, false));
+                }
+                json!({"client": name, "lookup_ms": ms, "found": r.summary, "ip": masked_ip(&r.url), "ways": ways})
+            }
+        }
     }
 
     /// What yt-dlp says about itself in verbose mode: its version, and which ways of making web

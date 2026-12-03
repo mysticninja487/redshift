@@ -241,6 +241,76 @@ fn server_query_range(audio: Vec<u8>) -> Server {
     Server { base, ranges: Arc::new(Mutex::new(Vec::new())), hits }
 }
 
+/// A stand-in for YouTube: answers the player call with an audio address on itself and serves that
+/// address. `refuse` makes the audio address answer 403 to everything; otherwise only a range in a
+/// header is refused, as the real one does.
+struct Youtube {
+    base: String,
+    player_calls: Arc<AtomicUsize>,
+    audio_hits: Arc<AtomicUsize>,
+}
+
+#[cfg(unix)]
+fn youtube_server(audio: Vec<u8>, refuse: bool) -> Youtube {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let (player_calls, audio_hits) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (pc, ah, b2) = (player_calls.clone(), audio_hits.clone(), base.clone());
+    let audio = Arc::new(audio);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let (audio, pc, ah, base) = (audio.clone(), pc.clone(), ah.clone(), b2.clone());
+            std::thread::spawn(move || {
+                let mut data = Vec::new();
+                let mut buf = [0u8; 4096];
+                let head_end = loop {
+                    if let Some(i) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i + 4;
+                    }
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => data.extend_from_slice(&buf[..n]),
+                    }
+                };
+                let text = String::from_utf8_lossy(&data[..head_end]).to_string();
+                let first = text.lines().next().unwrap_or("").to_string();
+                if first.starts_with("POST /youtubei/v1/player") {
+                    // Read the body so the client is not cut off.
+                    let len = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                    while data.len() < head_end + len {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => data.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    pc.fetch_add(1, Ordering::SeqCst);
+                    let json = format!(
+                        "{{\"playabilityStatus\":{{\"status\":\"OK\"}},\"streamingData\":{{\"expiresInSeconds\":\"21540\",\"adaptiveFormats\":[{{\"itag\":251,\"mimeType\":\"audio/webm; codecs=\\\"opus\\\"\",\"bitrate\":130000,\"url\":\"{base}/videoplayback?itag=251\"}},{{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\",\"bitrate\":130000,\"url\":\"{base}/videoplayback?expire=4102444800&itag=140\",\"contentLength\":\"{}\",\"audioSampleRate\":\"44100\",\"approxDurationMs\":\"1000\"}}]}}}}",
+                        audio.len()
+                    );
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", json.len());
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(json.as_bytes());
+                    return;
+                }
+                ah.fetch_add(1, Ordering::SeqCst);
+                let q = first.split("range=").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|r| r.split_once('-')).map(|(a, b)| (a.parse::<usize>().unwrap_or(0), b.parse::<usize>().unwrap_or(0)));
+                let Some((a, b)) = q.filter(|_| !refuse) else {
+                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                };
+                let b = b.min(audio.len() - 1);
+                let body = &audio[a.min(b)..=b];
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            });
+        }
+    });
+    Youtube { base, player_calls, audio_hits }
+}
+
 #[cfg(unix)]
 fn fake_ytdlp(dir: &std::path::Path, stream: &str, audio: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -323,7 +393,8 @@ fn when_the_audio_server_refuses_a_fresh_address_yt_dlp_fetches_the_song() {
     let mut again = youtube_rig(&s.base, dir.path(), true);
     again.player.set_queue(vec![redshift_core::util::ytmusic_song_path("bbbbbbbbbbb")], 0, true);
     again.wait("the song to play after a restart", |p| p.status() == Status::Playing && p.current_track().is_some_and(|t| t.path.to_string_lossy().contains("bbbbbbbbbbb")));
-    assert_eq!(s.hits.load(Ordering::SeqCst), seen, "the refusal was remembered");
+    // (The own song lookup asks YouTube once per run: its failure is not remembered, only the audio server's refusal.)
+    assert!(s.hits.load(Ordering::SeqCst) <= seen + 1, "the refusal was remembered");
 }
 
 #[cfg(unix)]
@@ -352,13 +423,60 @@ fn once_the_audio_server_answers_later_songs_are_streamed_not_saved() {
 
 #[cfg(unix)]
 #[test]
+fn songs_start_from_redshifts_own_lookup_without_running_yt_dlp() {
+    let dir = tempfile::tempdir().unwrap();
+    let y = youtube_server(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), false);
+    let mut r = youtube_rig(&y.base, dir.path(), true);
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
+    r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
+    let cur = r.player.current_track().unwrap();
+    assert_eq!(cur.source_rate, 44_100);
+    assert!(cur.duration_secs.is_some_and(|d| d > 0.5), "{cur:?}");
+    r.player.pause();
+    r.wait("pause", |p| p.status() == Status::Paused);
+    r.player.seek(0.5);
+    r.wait("the seek", |p| (p.position_secs() - 0.5).abs() < 0.1);
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("aaaaaaaaaaa")], 0, true);
+    r.wait("the next song to play", |p| p.status() == Status::Playing && p.current_track().is_some_and(|t| t.path.to_string_lossy().contains("aaaaaaaaaaa")));
+    assert!(!dir.path().join("runs.txt").exists(), "yt-dlp was never started");
+    assert!(y.player_calls.load(Ordering::SeqCst) >= 2, "each song was looked up with one request");
+    assert!(y.audio_hits.load(Ordering::SeqCst) > 0);
+    assert!(!dir.path().join("ytcache/native-refused").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn when_the_audio_server_refuses_the_own_lookups_address_yt_dlp_takes_over_and_it_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let y = youtube_server(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), true);
+    let mut r = youtube_rig(&y.base, dir.path(), true);
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
+    r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
+    let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
+    assert!(runs.lines().next().unwrap().contains("-o "), "yt-dlp saved the song: {runs}");
+    assert!(dir.path().join("ytcache/native-refused").is_file(), "the refusal was remembered for this version");
+    assert_eq!(y.player_calls.load(Ordering::SeqCst), 1, "the own lookup was tried once");
+    // A new run of the app does not try it again.
+    let before = y.player_calls.load(Ordering::SeqCst);
+    let net = Arc::new(Net::new(dir.path().join("cache2"), "Redshift-test/0.0", &[]));
+    net.set_enabled(true);
+    net.set_ytmusic_on(true);
+    net.set_ytmusic_base_for_tests(&y.base);
+    net.set_ytmusic_tools(None, None, Some(dir.path().join("ytcache")));
+    let _ = net.ytm_stream_open("bbbbbbbbbbb", Some((0, 10)), false);
+    assert_eq!(y.player_calls.load(Ordering::SeqCst), before, "no lookup of its own the second time");
+}
+
+#[cfg(unix)]
+#[test]
 fn the_delivery_check_asks_each_way_and_says_what_came_back() {
     let dir = tempfile::tempdir().unwrap();
     let s = server_query_range(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap());
     let r = youtube_rig(&s.base, dir.path(), true);
     let report = r.net.ytm_probe("dQw4w9WgXcQ").unwrap();
     let clients = report["clients"].as_array().unwrap();
-    assert_eq!(clients.len(), 5, "yt-dlp's own choice and four clients");
+    assert_eq!(clients.len(), 2, "yt-dlp's own choice and visionos");
+    assert_eq!(report["native"].as_array().unwrap().len(), 5, "five clients of the own lookup");
     let first = &clients[0];
     assert_eq!(first["client"], "yt-dlp's choice");
     let ways = first["direct"].as_object().unwrap();

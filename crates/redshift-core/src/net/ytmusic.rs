@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -46,6 +46,8 @@ const DEBUG_KEEP: u64 = 24;
 
 /// Marks (in yt-dlp's folder) the version of Redshift whose own audio requests were refused.
 const BLOCKED_MARK: &str = "direct-refused";
+/// The same for addresses from Redshift's own song lookup (no yt-dlp).
+const NATIVE_MARK: &str = "native-refused";
 
 /// What yt-dlp found out about a song's audio.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +92,14 @@ pub(super) struct State {
     pub direct_works: AtomicBool,
     /// The first song's address is being tried (once per run), so nobody else tries it too.
     pub direct_check: AtomicBool,
+    /// Redshift's own song lookup: 0 not tried yet, 1 works (songs start without yt-dlp), 2 not usable.
+    pub native: AtomicU8,
+    /// Whoever tries the own lookup first holds this, so the others wait for the answer.
+    pub native_gate: Mutex<()>,
+    /// The audio server wants the lookup client's own User-Agent rather than a browser's.
+    pub native_client_ua: AtomicBool,
+    /// The visitor id YouTube Music gave this run, sent with the song lookup too.
+    pub visitor: RwLock<Option<String>>,
     pub downloads: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
     /// Songs yt-dlp is fetching (or has fetched) into the audio folder.
     pub fetches: Mutex<HashMap<String, std::sync::Arc<super::ytdlp::Fetch>>>,
@@ -141,6 +151,8 @@ fn context() -> Value {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
     Api,
+    /// The song lookup's own call (see `ytnative.rs`).
+    Player,
     Image,
     Audio,
 }
@@ -163,6 +175,8 @@ impl Net {
         // The audio server refused Redshift's own requests on an earlier run of this very version: do not ask again.
         let known = self.ytm.cache_dir.read().as_ref().and_then(|c| std::fs::read_to_string(c.join(BLOCKED_MARK)).ok()).is_some_and(|v| v.trim() == env!("CARGO_PKG_VERSION"));
         self.ytm.blocked.store(known, Ordering::Relaxed);
+        let native_refused = self.ytm.cache_dir.read().as_ref().and_then(|c| std::fs::read_to_string(c.join(NATIVE_MARK)).ok()).is_some_and(|v| v.trim() == env!("CARGO_PKG_VERSION"));
+        self.ytm.native.store(if native_refused { 2 } else { 0 }, Ordering::Release);
         self.ytm.direct_works.store(false, Ordering::Relaxed);
         self.ytm.direct_check.store(false, Ordering::Relaxed);
     }
@@ -176,12 +190,23 @@ impl Net {
         }
     }
 
+    /// Remembers (for this version of Redshift) that the audio server refuses addresses from the own song lookup.
+    pub(super) fn ytm_remember_native_refused(&self) {
+        self.ytm.native.store(2, Ordering::Release);
+        if let Some(c) = self.ytm.cache_dir.read().clone() {
+            let _ = std::fs::create_dir_all(&c);
+            let _ = std::fs::write(c.join(NATIVE_MARK), env!("CARGO_PKG_VERSION"));
+        }
+    }
+
     /// Asks the audio server directly again (the person pressed the test button, or yt-dlp was updated).
     pub fn ytm_forget_blocked(&self) {
         self.ytm.blocked.store(false, Ordering::Relaxed);
         self.ytm.direct_works.store(false, Ordering::Relaxed);
         self.ytm.direct_check.store(false, Ordering::Relaxed);
+        self.ytm.native.store(0, Ordering::Release);
         if let Some(c) = self.ytm.cache_dir.read().clone() {
+            let _ = std::fs::remove_file(c.join(NATIVE_MARK));
             let _ = std::fs::remove_file(c.join(BLOCKED_MARK));
         }
     }
@@ -204,6 +229,7 @@ impl Net {
     pub fn ytm_assume_direct_for_tests(&self) {
         self.ytm.direct_works.store(true, Ordering::Relaxed);
         self.ytm.direct_check.store(true, Ordering::Relaxed);
+        self.ytm.native.store(2, Ordering::Release);
     }
 
     /// Points every YouTube Music request at a server on this computer. Never called by the app.
@@ -234,6 +260,7 @@ impl Net {
         if uri.scheme_str() == Some("https") {
             let ok = match kind {
                 Kind::Api => host == HOST,
+                Kind::Player => host == super::ytnative::PLAYER_HOST && uri.path() == "/youtubei/v1/player",
                 Kind::Image => host.ends_with(".googleusercontent.com") || host.ends_with(".ggpht.com") || host == "i.ytimg.com" || host.ends_with(".ytimg.com"),
                 Kind::Audio => host.ends_with(".googlevideo.com"),
             };
@@ -322,7 +349,15 @@ impl Net {
             self.record_ytm(what, &url, Some(status), text.len(), None);
             self.save_debug(endpoint, &body, status, &text);
             match status {
-                200 => return serde_json::from_str(&text).map_err(|_| Error::Network("YouTube Music sent something that is not a list".into())),
+                200 => {
+                    let v: Value = serde_json::from_str(&text).map_err(|_| Error::Network("YouTube Music sent something that is not a list".into()))?;
+                    if self.ytm.visitor.read().is_none() {
+                        if let Some(vd) = v["responseContext"]["visitorData"].as_str().filter(|s| !s.is_empty() && s.len() < 400) {
+                            *self.ytm.visitor.write() = Some(vd.to_string());
+                        }
+                    }
+                    return Ok(v);
+                }
                 429 | 500 | 502 | 503 | 504 => last = Error::Network(format!("YouTube Music is busy ({status}); try again in a moment")),
                 400 => return Err(Error::Network("YouTube Music did not accept that request (400). Redshift may need an update".into())),
                 403 => return Err(Error::Network("YouTube Music refused the request (403). It may be limiting this connection".into())),
@@ -447,6 +482,10 @@ impl Net {
     /// later songs are only looked up and streamed, with nothing saved.
     pub fn ytm_stream_open(&self, id: &str, range: Option<(u64, u64)>, log: bool) -> Result<ServerBody> {
         self.require_ytm()?;
+        // Redshift's own one-request lookup first: about a second, with yt-dlp only as the fallback.
+        if let Some(body) = self.ytm_open_native(id, range, log)? {
+            return Ok(body);
+        }
         if !self.ytm.blocked.load(Ordering::Relaxed) && self.ytm.direct_works.load(Ordering::Relaxed) {
             if let Some(body) = self.ytm_open_direct(id, range, log)? {
                 return Ok(body);
@@ -588,7 +627,7 @@ impl Net {
         Ok(ServerBody { status, content_type, total: Some(total), reader: Box::new(Read::take(f, take)) })
     }
 
-    fn ytm_open_audio(&self, r: &Resolved, range: Option<(u64, u64)>, log: bool, query_range: bool) -> Result<ServerBody> {
+    pub(super) fn ytm_open_audio(&self, r: &Resolved, range: Option<(u64, u64)>, log: bool, query_range: bool) -> Result<ServerBody> {
         let mut current = r.url.clone();
         let by_query = query_range && range.is_some();
         if let (true, Some((a, b))) = (by_query, range) {
@@ -680,6 +719,9 @@ mod tests {
         let n = Net::new(d.path(), "t", &[]);
         assert!(n.check_ytm_url("https://music.youtube.com/youtubei/v1/search", Kind::Api).is_ok());
         assert!(n.check_ytm_url("https://www.youtube.com/youtubei/v1/search", Kind::Api).is_err());
+        assert!(n.check_ytm_url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", Kind::Player).is_ok());
+        assert!(n.check_ytm_url("https://www.youtube.com/youtubei/v1/search", Kind::Player).is_err(), "only the song lookup may go there");
+        assert!(n.check_ytm_url("https://music.youtube.com/youtubei/v1/player", Kind::Player).is_err());
         assert!(n.check_ytm_url("https://lh3.googleusercontent.com/x=w100", Kind::Image).is_ok());
         assert!(n.check_ytm_url("https://i.ytimg.com/vi/x/hq.jpg", Kind::Image).is_ok());
         assert!(n.check_ytm_url("https://evil.example/x.jpg", Kind::Image).is_err());

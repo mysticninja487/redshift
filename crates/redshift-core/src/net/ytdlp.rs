@@ -162,7 +162,7 @@ fn prune_audio(dir: &Path, keep_this: &Path) {
     }
 }
 
-fn expiry_of(url: &str) -> u64 {
+pub(super) fn expiry_of(url: &str) -> u64 {
     let now = super::now_secs();
     url.split(['?', '&', '/']).find_map(|kv| kv.strip_prefix("expire=").and_then(|v| v.parse::<u64>().ok())).filter(|e| *e > now).unwrap_or(now + 3600)
 }
@@ -619,7 +619,20 @@ impl Net {
         }
         let me = self.clone();
         std::thread::spawn(move || {
-            if me.ytm.direct_works.load(std::sync::atomic::Ordering::Relaxed) && !me.ytm.blocked.load(std::sync::atomic::Ordering::Relaxed) {
+            use std::sync::atomic::Ordering::Relaxed;
+            match me.ytm.native.load(std::sync::atomic::Ordering::Acquire) {
+                // Redshift's own lookup works: it is quick, ask for the next songs ahead.
+                1 => {
+                    for id in ids.into_iter().take(2) {
+                        let _ = me.ytm_native_resolved(&id, false);
+                    }
+                    return;
+                }
+                // Not tried yet: playing the first song decides, and starting yt-dlp now would only slow it.
+                0 => return,
+                _ => {}
+            }
+            if me.ytm.direct_works.load(Relaxed) && !me.ytm.blocked.load(Relaxed) {
                 for id in ids.into_iter().take(2) {
                     let _ = me.ytm_resolve(&id, false);
                 }

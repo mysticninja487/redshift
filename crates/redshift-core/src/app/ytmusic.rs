@@ -510,6 +510,21 @@ impl App {
                 _ => "?".into(),
             }
         };
+        for c in report["native"].as_array().into_iter().flatten() {
+            let name = format!("own request: {}", c["client"].as_str().unwrap_or("?"));
+            let ms = c["lookup_ms"].as_u64().unwrap_or(0);
+            if let Some(e) = c["error"].as_str() {
+                out.push(TestStep { name, ok: false, detail: format!("lookup {ms} ms: {}", e.chars().take(140).collect::<String>()) });
+                continue;
+            }
+            let mut ways = Vec::new();
+            let mut worked = false;
+            for (k, v) in c["ways"].as_object().into_iter().flatten() {
+                worked |= matches!(v.get("status").and_then(Value::as_u64), Some(200 | 206));
+                ways.push(format!("{} {}", k.replace('_', " "), word(v)));
+            }
+            out.push(TestStep { name, ok: worked, detail: format!("lookup {ms} ms; audio server: {}", ways.join(", ")) });
+        }
         for c in report["clients"].as_array().into_iter().flatten() {
             let name = c["client"].as_str().unwrap_or("?").to_string();
             let secs = c["lookup_secs"].as_f64().unwrap_or(0.0);

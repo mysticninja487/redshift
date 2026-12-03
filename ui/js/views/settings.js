@@ -575,7 +575,7 @@ export function mountSettings(root) {
         if (v && !await askToEnableYoutube()) { render(); return; }
         if (!v) await setOnline({ ytmusic: false });
         render();
-      } }), { hint: 'Browse YouTube Music and play its songs as a stream, nothing is saved. It sends music.youtube.com what you search and open, and googlevideo.com a request for the audio, plus your IP address and the name and version of this app, as with any website. No account, sign-in or cookie of yours is used. It goes against YouTube’s terms of service, the audio is lossy (about 128 kbit/s AAC) and it can stop working when YouTube changes something.' }),
+      } }), { hint: 'Browse YouTube Music and play its songs as a stream, nothing is saved. It sends music.youtube.com what you search and open, www.youtube.com a request to find a song's audio address, and googlevideo.com a request for the audio, plus your IP address and the name and version of this app, as with any website. No account, sign-in or cookie of yours is used. It goes against YouTube’s terms of service, the audio is lossy (about 128 kbit/s AAC) and it can stop working when YouTube changes something.' }),
       o.ytmusic ? [
         h('p', { class: 'hint' }, 'Playing needs two helper programs that Redshift downloads for you: yt-dlp (finds a song’s audio address) and Deno (lets it solve YouTube’s checks). They come from their GitHub release pages (github.com), are checked against the checksums published there, are kept in this app’s data folder and are never run on anything but YouTube Music requests.'),
         h('div', { class: 'set-row set-actions' }, ytInstallBtn, ytTestBtn, ytProbeBtn, ytDiagBtn, ytClearBtn),
