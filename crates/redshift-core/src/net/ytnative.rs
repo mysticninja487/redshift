@@ -213,9 +213,17 @@ impl Net {
         let mut fresh = false;
         loop {
             // Any trouble with this one song (unavailable, age limit) is left to yt-dlp to report.
-            let Ok(r) = self.ytm_native_resolved(id, fresh) else { return Ok(None) };
+            let r = match self.ytm_native_resolved(id, fresh) {
+                Ok(r) => r,
+                Err(e) => {
+                    // Said in the log, so a slow song can be told apart from one that simply took yt-dlp.
+                    self.record_ytm_public("YouTube Music: own lookup could not find this song, yt-dlp is used (slower)", "https://www.youtube.com/", None, Some(e.to_string()));
+                    return Ok(None);
+                }
+            };
             let body = self.ytm_open_audio(&r, range, log, st.query_range.load(Ordering::Relaxed))?;
             if !matches!(body.status, 401 | 403 | 404 | 410) {
+                st.native_strikes.store(0, Ordering::Relaxed);
                 return Ok(Some(body));
             }
             st.resolved.lock().remove(id);
@@ -223,8 +231,19 @@ impl Net {
                 fresh = true;
                 continue;
             }
-            // Refused twice with a new address: stop using it for this run.
-            st.native.store(2, Ordering::Release);
+            // Refused twice with a new address: yt-dlp does this song. Only after three songs in a row
+            // is the own lookup given up for this run (one odd song must not slow all the others).
+            let strikes = st.native_strikes.fetch_add(1, Ordering::Relaxed) + 1;
+            let giving_up = strikes >= 3;
+            self.record_ytm_public(
+                &if giving_up { "YouTube Music: the audio server refused three songs in a row; yt-dlp is used for the rest of this run".to_string() } else { "YouTube Music: the audio server refused this song's addresses; yt-dlp does this song (slower)".to_string() },
+                "https://www.youtube.com/",
+                Some(body.status),
+                None,
+            );
+            if giving_up {
+                st.native.store(2, Ordering::Release);
+            }
             return Ok(None);
         }
     }

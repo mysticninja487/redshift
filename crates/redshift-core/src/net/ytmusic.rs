@@ -94,6 +94,8 @@ pub(super) struct State {
     pub direct_check: AtomicBool,
     /// Redshift's own song lookup: 0 not tried yet, 1 works (songs start without yt-dlp), 2 not usable.
     pub native: AtomicU8,
+    /// Songs in a row the audio server refused with new addresses; one odd song must not end the own lookup.
+    pub native_strikes: AtomicU8,
     /// Whoever tries the own lookup first holds this, so the others wait for the answer.
     pub native_gate: Mutex<()>,
     /// The audio server wants the lookup client's own User-Agent rather than a browser's.
