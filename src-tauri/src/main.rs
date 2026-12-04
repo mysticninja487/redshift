@@ -88,6 +88,7 @@ fn seek(state: State<AppState>, secs: f64) {
 #[tauri::command(async)]
 fn queue_append(state: State<AppState>, paths: Vec<PathBuf>) {
     state.0.player.append(paths);
+    state.0.ytmusic_prefetch_ahead();
 }
 #[tauri::command(async)]
 fn queue_play_next(state: State<AppState>, paths: Vec<PathBuf>) {
@@ -872,6 +873,10 @@ async fn ytmusic_page_songs(state: State<'_, AppState>, id: String, params: Opti
     let core = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || core.ytmusic_page_songs(&id, params.as_deref())).await.map_err(err)?.map_err(err)
 }
+#[tauri::command(async)]
+fn ytmusic_hint(state: State<AppState>, id: String) {
+    state.0.ytmusic_hint(&id);
+}
 #[tauri::command]
 fn ytmusic_play(state: State<AppState>, ids: Vec<String>, start: usize) -> CmdResult<()> {
     state.0.ytmusic_play(&ids, start).map_err(err)
@@ -1275,6 +1280,10 @@ fn main() {
             std::thread::Builder::new().name("player-events".into()).spawn(move || {
                 for event in events {
                     let _ = handle.emit("player-event", &event);
+                    if matches!(event, redshift_core::engine::PlayerEvent::TrackChanged { entry_id: Some(_) }) {
+                        // YouTube Music songs next in the queue are looked up now, off the player's thread.
+                        notifier.ytmusic_prefetch_ahead();
+                    }
                     if matches!(event, redshift_core::engine::PlayerEvent::TrackChanged { entry_id: Some(_) }) && notifier.notify_on_track() {
                         notify_track(handle.clone(), notifier.clone());
                     }
@@ -1343,7 +1352,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
+            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
             queue_append, queue_play_next, queue_remove, queue_move, queue_clear, player_state, queue_view,
             get_settings, set_volume, set_muted, set_shuffle, set_repeat, set_crossfade_secs, set_rate, set_replaygain, set_exclusive, set_bit_perfect,
             output_devices, set_output_device,

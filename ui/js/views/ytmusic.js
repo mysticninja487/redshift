@@ -191,11 +191,17 @@ export function mountYtmusic(root) {
     return el;
   }
 
+  /** The pointer rests on a song: it is looked up now, so it starts at once when played. Once per song. */
+  const hinted = new Set();
+  let hintTimer = 0;
+  const hintOn = (id) => { clearTimeout(hintTimer); if (hinted.has(id)) return; hintTimer = setTimeout(() => { hinted.add(id); if (hinted.size > 200) hinted.clear(); api.ytmusicHint(id).catch(() => {}); }, 150); };
+  const hintOff = () => clearTimeout(hintTimer);
+
   /** A song as a row: number or picture, title, artist, album, heart, time. */
   function songRow(it, list, i, opts = {}) {
     const path = songPath(it.id), playing = state.trackPath === path, fav = state.favs.has(path);
     const go = () => play(list, i, !opts.inList);
-    const r = h('div', { class: `t-row yt-row${playing ? ' current' : ''}${opts.numbered ? '' : ' with-art'}`, role: 'listitem', tabindex: '-1', ondblclick: go, onkeydown: (e) => { if (e.key === 'Enter') go(); } },
+    const r = h('div', { class: `t-row yt-row${playing ? ' current' : ''}${opts.numbered ? '' : ' with-art'}`, role: 'listitem', tabindex: '-1', ondblclick: go, onpointerenter: () => hintOn(it.id), onpointerleave: hintOff, onkeydown: (e) => { if (e.key === 'Enter') go(); } },
       h('span', { class: 't-no' }, opts.numbered ? h('span', { class: 't-num' }, playing ? icon('play', 12) : String(i + 1)) : cover(it.thumb, it.id, 'yt-thumb', COVER.row),
         h('button', { class: 'row-play', type: 'button', title: 'Play', 'aria-label': `Play ${it.title}`, onclick: (e) => { e.stopPropagation(); go(); } }, icon('play', 12))),
       h('span', { class: 't-title', translate: 'no' }, it.title, it.explicit ? h('span', { class: 'yt-explicit', title: 'Explicit' }, 'E') : null),

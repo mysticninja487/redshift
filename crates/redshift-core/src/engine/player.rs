@@ -371,6 +371,12 @@ impl Player {
         let cur = v.current_entry.and_then(|id| v.entries.iter().position(|e| e.id == id));
         (v.entries.iter().map(|e| e.path.clone()).collect(), cur)
     }
+    /// The next `n` paths after the current one, in play order.
+    pub fn upcoming_paths(&self, n: usize) -> Vec<PathBuf> {
+        let v = self.view.read();
+        let Some(cur) = v.current_entry.and_then(|id| v.entries.iter().position(|e| e.id == id)) else { return Vec::new() };
+        v.entries.iter().skip(cur + 1).take(n).map(|e| e.path.clone()).collect()
+    }
     pub fn play_entry(&self, id: EntryId) {
         self.send(Msg::PlayEntry(id));
     }

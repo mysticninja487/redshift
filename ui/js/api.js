@@ -88,6 +88,7 @@ export const api = {
   ytmusicWatch: (videoId = null, playlistId = null, radio = false) => invoke('ytmusic_watch', { videoId, playlistId, radio }),
   ytmusicPageSongs: (id, params = null) => invoke('ytmusic_page_songs', { id, params }),
   ytmusicPlay: (ids, start = 0) => invoke('ytmusic_play', { ids, start }),
+  ytmusicHint: (id) => invoke('ytmusic_hint', { id }),
   ytmusicTools: () => invoke('ytmusic_tools'),
   ytmusicInstall: () => invoke('ytmusic_install'),
   ytmusicInstallState: () => invoke('ytmusic_install_state'),

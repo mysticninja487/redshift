@@ -634,6 +634,7 @@ impl Net {
             current = format!("{current}&range={a}-{b}");
         }
         let mut redirects = 0;
+        let started = std::time::Instant::now();
         let result = (|| -> Result<ServerBody> {
             loop {
                 self.check_ytm_url(&current, Kind::Audio)?;
@@ -678,8 +679,8 @@ impl Net {
             }
         })();
         match &result {
-            Ok(b) if log => self.record_ytm("YouTube Music: song", &r.url, Some(b.status), 0, None),
-            Err(e) if log => self.record_ytm("YouTube Music: song", &r.url, None, 0, Some(e.to_string())),
+            Ok(b) if log => self.record_ytm(&format!("YouTube Music: song ({:.1} s to the first sound)", started.elapsed().as_secs_f32()), &r.url, Some(b.status), 0, None),
+            Err(e) if log => self.record_ytm(&format!("YouTube Music: song ({:.1} s)", started.elapsed().as_secs_f32()), &r.url, None, 0, Some(e.to_string())),
             _ => {}
         }
         result

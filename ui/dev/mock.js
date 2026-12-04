@@ -450,7 +450,7 @@ const cmds = {
   sleep_status: () => sleepStatus(),
   listening_totals: ({ ranges }) => ranges.map(([a, b]) => { const rows = heardIn(a, b); return { secs: rows.reduce((n, x) => n + x.secs, 0), plays: rows.reduce((n, x) => n + x.plays, 0) }; }),
   listening_report: ({ from, to, tzOffsetMin }) => listeningReport(from, to, tzOffsetMin),
-  app_info: () => ({ version: '0.7.12', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
+  app_info: () => ({ version: '0.7.13', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
   open_data_folder: () => null,
   song_info: ({ path }) => {
     const t = tracks.find((x) => x.path === path); if (!t) throw new Error('That file isn\u2019t there any more');
@@ -539,7 +539,7 @@ const cmds = {
     if (!S.online.enabled) throw 'online features are turned off';
     NET_LOG.unshift({ time: Math.floor(Date.now() / 1000), purpose: 'Update check', host: 'api.github.com', url: 'https://api.github.com/repos/mysticninja487/redshift/releases/latest', status: 200, bytes: 1180, cached: false, error: null });
     await new Promise((r) => setTimeout(r, 300));
-    return globalThis.__mockUpdate ?? { current: '0.7.12', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
+    return globalThis.__mockUpdate ?? { current: '0.7.13', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
   },
   download_update: async ({ asset }) => { for (let i = 1; i <= 10; i++) { emit('update-progress', { done: asset.size * i / 10, total: asset.size }); await new Promise((r) => setTimeout(r, 120)); } return '/mock/updates/' + asset.name; },
   install_update: () => { globalThis.__mockInstalled = true; },
@@ -616,6 +616,7 @@ const cmds = {
   ytmusic_more: () => { ytGate(); return [[ytSection('', ytAllSongs.slice(30, 36))], null]; },
   ytmusic_watch: ({ videoId }) => { ytGate(); const at = ytAllSongs.findIndex((x) => x.id === videoId); return { items: [...ytAllSongs.slice(at + 1), ...ytAllSongs.slice(0, at)].slice(0, 20), lyrics_id: null }; },
   ytmusic_page_songs: ({ id }) => { ytGate(); const m = /^MPREb_(\d)$/.exec(id); return m ? ytSongs(Number(m[1])) : ytAllSongs.slice(0, 12); },
+  ytmusic_hint: () => {},
   ytmusic_play: ({ ids, start }) => { ytGate(); cmds.set_queue({ paths: ids.map((i) => `ytmusic://${i}`), start, autoplay: true }); },
   ytmusic_tools: () => YT_TOOLS,
   ytmusic_install: () => {}, ytmusic_install_state: () => ({ running: false, step: '', done: 0, total: null, error: null, finished: true, status: YT_TOOLS }),

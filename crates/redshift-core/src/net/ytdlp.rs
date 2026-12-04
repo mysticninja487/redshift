@@ -621,15 +621,20 @@ impl Net {
         std::thread::spawn(move || {
             use std::sync::atomic::Ordering::Relaxed;
             match me.ytm.native.load(std::sync::atomic::Ordering::Acquire) {
-                // Redshift's own lookup works: it is quick, ask for the next songs ahead.
+                // Redshift's own lookup works (or is about to be tried): it is quick and needs no
+                // yt-dlp, so the next songs are asked for ahead. The first song's check reuses it.
                 1 => {
                     for id in ids.into_iter().take(2) {
                         let _ = me.ytm_native_resolved(&id, false);
                     }
                     return;
                 }
-                // Not tried yet: playing the first song decides, and starting yt-dlp now would only slow it.
-                0 => return,
+                0 => {
+                    if let Some(id) = ids.into_iter().next() {
+                        let _ = me.ytm_native_resolved(&id, false);
+                    }
+                    return;
+                }
                 _ => {}
             }
             if me.ytm.direct_works.load(Relaxed) && !me.ytm.blocked.load(Relaxed) {

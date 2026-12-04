@@ -233,7 +233,7 @@ impl Net {
     fn ytm_native_check(&self, id: &str) -> Result<()> {
         let st = &self.ytm;
         let c = native_client("visionos").ok_or_else(|| Error::Network("no client".into()))?;
-        let r = match self.ytm_native_resolve(id, &c) {
+        let r = match self.ytm_native_resolved(id, false) {
             Ok(r) => r,
             Err(e) => {
                 // The player call itself said no (unavailable, sign-in needed): not usable this run. No network is not an answer.
@@ -256,7 +256,8 @@ impl Net {
                     if !buf.is_empty() {
                         st.query_range.store(query, Ordering::Relaxed);
                         st.native_client_ua.store(client_ua, Ordering::Relaxed);
-                        st.resolved.lock().remove(id);
+                        // The address that just worked is kept: the song's real start does not look it up again.
+                        st.resolved.lock().insert(id.to_string(), tryout);
                         st.native.store(1, Ordering::Release);
                         self.record_ytm_public("YouTube Music: own song lookup works (songs start without yt-dlp)", "https://www.youtube.com/", Some(b.status), None);
                         return Ok(());
@@ -267,6 +268,8 @@ impl Net {
                 Err(_) => statuses.push(1),
             }
         }
+        // An address the audio server refused is not kept for yt-dlp's side to pick up.
+        st.resolved.lock().remove(id);
         // Remember a clear refusal for this version; an odd answer (busy, no network) only for this run.
         if statuses.iter().all(|s| matches!(s, 401 | 403)) {
             self.ytm_remember_native_refused();

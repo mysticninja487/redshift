@@ -283,6 +283,24 @@ impl App {
         Ok(())
     }
 
+    /// A song is about to be played (the pointer is over it): look it up now, so it starts at once.
+    pub fn ytmusic_hint(&self, id: &str) {
+        if self.ytmusic_gate().is_ok() && valid_video_id(id) {
+            self.net.ytm_prefetch(vec![id.to_string()]);
+        }
+    }
+
+    /// Looks up the songs that come after the current one in the queue, so each starts without a wait.
+    pub fn ytmusic_prefetch_ahead(&self) {
+        if self.ytmusic_gate().is_err() {
+            return;
+        }
+        let ids: Vec<String> = self.player.upcoming_paths(2).iter().filter_map(|p| ytmusic_song_id(p)).collect();
+        if !ids.is_empty() {
+            self.net.ytm_prefetch(ids);
+        }
+    }
+
     /// The remembered details of a song, or a look-up of them if it was never seen (a queue made
     /// elsewhere); `None` if neither works.
     fn ytmusic_song(&self, id: &str) -> Option<YtSong> {
