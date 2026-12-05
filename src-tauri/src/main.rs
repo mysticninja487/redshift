@@ -1282,6 +1282,7 @@ fn main() {
                     let _ = handle.emit("player-event", &event);
                     if matches!(event, redshift_core::engine::PlayerEvent::TrackChanged { entry_id: Some(_) }) {
                         // YouTube Music songs next in the queue are looked up now, off the player's thread.
+                        notifier.ytmusic_started();
                         notifier.ytmusic_prefetch_ahead();
                     }
                     if matches!(event, redshift_core::engine::PlayerEvent::TrackChanged { entry_id: Some(_) }) && notifier.notify_on_track() {

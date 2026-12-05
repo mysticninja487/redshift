@@ -626,6 +626,7 @@ impl Net {
                 1 => {
                     for id in ids.into_iter().take(2) {
                         let _ = me.ytm_native_resolved(&id, false);
+                        me.ytm_warm_first_block(&id);
                     }
                     return;
                 }

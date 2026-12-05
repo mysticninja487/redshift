@@ -446,6 +446,29 @@ fn songs_start_from_redshifts_own_lookup_without_running_yt_dlp() {
 
 #[cfg(unix)]
 #[test]
+fn a_song_looked_up_ahead_starts_from_its_ready_first_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let y = youtube_server(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), false);
+    let mut r = youtube_rig(&y.base, dir.path(), true);
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("dQw4w9WgXcQ")], 0, true);
+    r.wait("the first song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
+    // The pointer rests on another song: it is looked up and its first block fetched.
+    r.net.ytm_prefetch(vec!["bbbbbbbbbbb".to_string()]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while y.player_calls.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    let (calls, hits) = (y.player_calls.load(Ordering::SeqCst), y.audio_hits.load(Ordering::SeqCst));
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("bbbbbbbbbbb")], 0, true);
+    r.wait("that song to play", |p| p.status() == Status::Playing && p.current_track().is_some_and(|t| t.path.to_string_lossy().contains("bbbbbbbbbbb")));
+    assert_eq!(y.player_calls.load(Ordering::SeqCst), calls, "no second lookup");
+    assert!(r.net.log().iter().any(|e| e.purpose.contains("first block was ready")), "the ready block was used: {:?}", r.net.log().iter().map(|e| e.purpose.clone()).collect::<Vec<_>>());
+    assert!(hits >= 1);
+}
+
+#[cfg(unix)]
+#[test]
 fn when_the_audio_server_refuses_the_own_lookups_address_yt_dlp_takes_over_and_it_is_remembered() {
     let dir = tempfile::tempdir().unwrap();
     let y = youtube_server(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), true);

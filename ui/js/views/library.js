@@ -59,7 +59,7 @@ export function mountLibrary(root) {
   const tabs = h('div', { class: 'lib-tabs', role: 'tablist' }, TABS.map(([id, name]) => h('button', { class: 'lib-tab', type: 'button', role: 'tab', dataset: { tab: id }, onclick: () => { tab = id; detail = null; setPref('library.tab', id); render(); } }, name)));
   const scanBox = h('div', { class: 'lib-scan', hidden: true });
   const head = h('header', { class: 'v-head' },
-    iconButton('chevronLeft', 'Back to now playing', () => setView('now'), { cls: 'v-back' }),
+    iconButton('close', 'Close and go back to Now playing', () => setView('now'), { cls: 'v-back' }),
     h('h1', { class: 'v-title' }, 'Local library'),
     h('div', { class: 'lib-tools' }, search, filterBtn, scanBox, iconButton('refresh', 'Rescan folders', () => rescanLibrary(), { cls: 'lib-rescan' })));
   const body = h('div', { class: 'v-body lib-body' });

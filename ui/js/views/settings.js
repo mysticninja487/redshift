@@ -94,7 +94,7 @@ export function mountSettings(root) {
     badge.textContent = any ? `${getSkin(getPrefs().skin).name} without your changes` : 'You haven\'t changed this skin yet';
     badge.hidden = !v;
   });
-  const head = h('header', { class: 'v-head' }, iconButton('chevronLeft', 'Back to now playing', () => setView('now'), { cls: 'v-back' }), h('h1', { class: 'v-title' }, 'Settings'), compareBtn);
+  const head = h('header', { class: 'v-head' }, iconButton('close', 'Close and go back to Now playing', () => setView('now'), { cls: 'v-back' }), h('h1', { class: 'v-title' }, 'Settings'), compareBtn);
   const body = h('div', { class: 'v-body set-body' });
   root.append(head, h('div', { class: 'set-shell' }, tabs, body), badge);
   let previews = [];

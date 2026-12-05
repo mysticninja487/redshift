@@ -1,0 +1,31 @@
+/* The player bar on every screen but Now playing (js/dock.js): a thin level and a normal level. */
+.dock { grid-row: 2; grid-column: 1; align-self: end; z-index: 6; position: relative; display: flex; align-items: center; gap: 14px; margin: 0 calc(var(--pad) + 6px) 10px; padding: 8px 14px; min-width: 0;
+  background: color-mix(in srgb, var(--bg2) calc(100% - var(--glass) * 45%), transparent); border: var(--bw) solid var(--line); border-radius: var(--r-panel); box-shadow: 0 8px 30px rgba(0, 0, 0, calc(.2 * var(--shadow-k, 1))); overflow: hidden; }
+:root[data-skin="classic"] .dock { grid-column: 2; grid-row: 1; }
+.dock[hidden], html[data-view="now"] .dock, html[data-ambient] .dock { display: none; }
+.dk-info { display: flex; flex-direction: column; min-width: 0; flex: 0 1 220px; line-height: 1.25; }
+.dk-title { font-weight: 600; font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-artist { font-size: .78rem; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-btn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; }
+.dk-btn.on { color: var(--accent-text); }
+.dk-ends { display: flex; gap: 2px; margin-left: auto; flex: none; }
+.dk-normal { display: flex; align-items: center; gap: 18px; flex: 1 1 0; min-width: 0; }
+.dk-seek { flex: 1 1 0; min-width: 0; }
+.dk-seek .s-track { height: 34px; }
+.dk-normal .t-play { width: 42px; height: 42px; margin: 0 4px; }
+.dk-normal .t-volume { width: 110px; }
+.dk-thin { display: none; align-items: center; gap: 4px; flex: none; }
+.dk-play { width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; margin: 0 4px; flex: none; }
+.dk-time { font-family: var(--font-mono); font-size: .74rem; color: var(--fg2); font-variant-numeric: tabular-nums; margin: 0 8px; white-space: nowrap; }
+.dk-line { display: none; position: absolute; left: 0; right: 0; top: 0; height: 12px; cursor: pointer; touch-action: none; }
+.dk-line::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: color-mix(in srgb, var(--fg) 18%, transparent); transition: height .12s; }
+.dk-line > i { position: absolute; left: 0; top: 0; height: 3px; background: var(--accent); pointer-events: none; transition: height .12s; }
+.dk-line:hover::before, .dk-line:hover > i, .dk-line:focus-visible::before, .dk-line:focus-visible > i { height: 5px; }
+.dock[data-level="thin"] { padding: 6px 10px 5px; gap: 10px; }
+.dock[data-level="thin"] .dk-normal { display: none; }
+.dock[data-level="thin"] .dk-thin, .dock[data-level="thin"] .dk-line { display: flex; }
+.dock[data-level="thin"] .dk-info { flex: 1 1 0; order: -1; }
+.dock[data-level="thin"] .dk-ends { margin-left: 0; }
+.dock[data-level="normal"] .dk-thin { display: none; }
+@media (max-width: 860px) { .dk-info { display: none; } .dock[data-level="thin"] .dk-info { display: flex; } .dk-normal .t-volume { display: none; } }
+@media (max-width: 640px) { .dk-time { display: none; } .dock { margin-inline: 8px; } }

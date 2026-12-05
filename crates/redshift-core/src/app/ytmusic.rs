@@ -277,6 +277,7 @@ impl App {
         if paths.is_empty() {
             return Ok(());
         }
+        self.net.ytm_mark_click();
         // Look the first song up while the queue is set, so it starts sooner.
         self.net.ytm_prefetch(ids.iter().filter(|i| valid_video_id(i)).skip(start).take(2).cloned().collect());
         self.play_queue(paths.clone(), start.min(paths.len() - 1), true);
@@ -288,6 +289,11 @@ impl App {
         if self.ytmusic_gate().is_ok() && valid_video_id(id) {
             self.net.ytm_prefetch(vec![id.to_string()]);
         }
+    }
+
+    /// A track started: says in the request log how long a YouTube Music song took after the click.
+    pub fn ytmusic_started(&self) {
+        self.net.ytm_report_start();
     }
 
     /// Looks up the songs that come after the current one in the queue, so each starts without a wait.

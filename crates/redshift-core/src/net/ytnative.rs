@@ -210,6 +210,17 @@ impl Net {
             }
             _ => {}
         }
+        // The first block was fetched ahead (the pointer rested on the song, or it is next in the queue).
+        if let Some((0, b)) = range {
+            if b + 1 == super::ranged::BLOCK {
+                if let Some((bytes, total, content_type)) = st.first_blocks.lock().get(id).cloned() {
+                    if log {
+                        self.record_ytm_public("YouTube Music: song (first block was ready)", "https://www.googlevideo.com/", Some(206), None);
+                    }
+                    return Ok(Some(super::ServerBody { status: 206, content_type, total, reader: Box::new(std::io::Cursor::new(bytes)) }));
+                }
+            }
+        }
         let mut fresh = false;
         loop {
             // Any trouble with this one song (unavailable, age limit) is left to yt-dlp to report.
@@ -246,6 +257,34 @@ impl Net {
             }
             return Ok(None);
         }
+    }
+
+    /// Fetches the first block of a song ahead of time (the part the player asks for first), so starting it
+    /// needs no round trip to the audio server. Only once the own lookup is known to work.
+    pub(super) fn ytm_warm_first_block(&self, id: &str) {
+        let st = &self.ytm;
+        if st.native.load(Ordering::Acquire) != 1 || st.first_blocks.lock().contains_key(id) {
+            return;
+        }
+        let Ok(r) = self.ytm_native_resolved(id, false) else { return };
+        let Ok(body) = self.ytm_open_audio(&r, Some((0, super::ranged::BLOCK - 1)), false, st.query_range.load(Ordering::Relaxed)) else { return };
+        if body.status != 206 {
+            return;
+        }
+        let (total, content_type) = (body.total, body.content_type.clone());
+        let mut bytes = Vec::with_capacity(super::ranged::BLOCK as usize);
+        if body.reader.take(super::ranged::BLOCK).read_to_end(&mut bytes).is_err() {
+            return;
+        }
+        let whole = bytes.len() as u64 == super::ranged::BLOCK || total == Some(bytes.len() as u64);
+        if !whole {
+            return;
+        }
+        let mut map = st.first_blocks.lock();
+        if map.len() >= 6 {
+            map.clear();
+        }
+        map.insert(id.to_string(), (bytes, total, content_type));
     }
 
     /// Tries the player call and the audio server once, with each way of asking, and remembers what works.

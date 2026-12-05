@@ -114,7 +114,7 @@ export function mountStats(root) {
   let last = null; // what the story is made from: the shown period's numbers
   let mixList = [];
 
-  const back = iconButton('chevronLeft', 'Back to now playing', () => setView('now'), { cls: 'v-back' });
+  const back = iconButton('close', 'Close and go back to Now playing', () => setView('now'), { cls: 'v-back' });
   const head = h('header', { class: 'v-head' }, back, h('h1', { class: 'v-title' }, 'Stats'));
   const body = h('div', { class: 'v-body st-body' });
   root.append(head, body);

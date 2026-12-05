@@ -170,6 +170,7 @@ async function boot() {
   }
   app.replaceChildren(h('div', { class: 'bg' }), buildDecor(), buildChrome());
   buildViews(app);
+  import('./dock.js').then((m) => m.mountDock(app)).catch((e) => console.error('player bar', e));
   app.append(h('div', { class: 'grain' }));
   initKeys();
   initHost();

@@ -51,6 +51,8 @@ export const DEFAULT_PREFS = {
   // The mini player. `open` is which size it starts at ('last' remembers the one you used); `list` what the expanded card shows beside the cover.
   mini: { ...DEFAULT_MINI },
   ambient: { ...DEFAULT_AMBIENT },
+  // The player bar shown on every screen but Now playing: 2 is the normal bar, 1 the thin one.
+  dock: { level: 2 },
   introSeen: false,
 };
 
