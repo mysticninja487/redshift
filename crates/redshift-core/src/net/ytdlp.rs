@@ -620,6 +620,7 @@ impl Net {
         let me = self.clone();
         std::thread::spawn(move || {
             use std::sync::atomic::Ordering::Relaxed;
+            me.ytm_native_retry_due();
             match me.ytm.native.load(std::sync::atomic::Ordering::Acquire) {
                 // Redshift's own lookup works (or is about to be tried): it is quick and needs no
                 // yt-dlp, so the next songs are asked for ahead. The first song's check reuses it.

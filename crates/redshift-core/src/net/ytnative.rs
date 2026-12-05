@@ -193,6 +193,13 @@ impl Net {
     /// does not work (yt-dlp is then used).
     pub(super) fn ytm_open_native(&self, id: &str, range: Option<(u64, u64)>, log: bool) -> Result<Option<super::ServerBody>> {
         let st = &self.ytm;
+        if st.native.load(Ordering::Acquire) == 2 {
+            // Switched off earlier: after a few minutes it gets another chance.
+            if !self.ytm_native_retry_due() {
+                return Ok(None);
+            }
+            st.native_strikes.store(0, Ordering::Relaxed);
+        }
         match st.native.load(Ordering::Acquire) {
             2 => return Ok(None),
             0 => {
@@ -253,7 +260,7 @@ impl Net {
                 None,
             );
             if giving_up {
-                st.native.store(2, Ordering::Release);
+                self.ytm_native_off();
             }
             return Ok(None);
         }
@@ -296,7 +303,7 @@ impl Net {
             Err(e) => {
                 // The player call itself said no (unavailable, sign-in needed): not usable this run. No network is not an answer.
                 if !e.to_string().starts_with("could not reach") {
-                    st.native.store(2, Ordering::Release);
+                    self.ytm_native_off();
                 }
                 self.record_ytm_public(&format!("YouTube Music: own song lookup does not work ({e}); yt-dlp is used"), "https://www.youtube.com/", None, Some(e.to_string()));
                 return Err(e);
@@ -328,14 +335,10 @@ impl Net {
         }
         // An address the audio server refused is not kept for yt-dlp's side to pick up.
         st.resolved.lock().remove(id);
-        // Remember a clear refusal for this version; an odd answer (busy, no network) only for this run.
-        if statuses.iter().all(|s| matches!(s, 401 | 403)) {
-            self.ytm_remember_native_refused();
-        } else {
-            st.native.store(2, Ordering::Release);
-        }
+        // Switched off for a few minutes only: it is tried again later.
+        self.ytm_native_off();
         let said = statuses.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
-        self.record_ytm_public(&format!("YouTube Music: the audio server refuses addresses from the own lookup ({said}); yt-dlp is used"), "https://www.youtube.com/", statuses.first().copied(), None);
+        self.record_ytm_public(&format!("YouTube Music: the audio server refuses addresses from the own lookup ({said}); yt-dlp is used for now, the own lookup is tried again in a few minutes"), "https://www.youtube.com/", statuses.first().copied(), None);
         self.save_debug("native-audio", &json!({"found": r.summary, "answers": statuses}), statuses.first().copied().unwrap_or(0), "");
         Ok(())
     }

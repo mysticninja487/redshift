@@ -23,7 +23,7 @@ export function mount(el) {
   const editBtn = h('button', { class: 'btn icon-btn ly-edit', type: 'button', title: 'Edit or sync lyrics', 'aria-label': 'Edit or sync lyrics', onclick: () => editLyrics() }, icon('edit', 16));
   // The bar above the lyrics: a switch between a song's own lyrics and the online ones, where they came
   // from, and what can be done with online lyrics (keep them in the tags, or in a .lrc file).
-  const pick = segmented({ label: 'Which lyrics', options: [{ value: 'local', label: 'Embedded' }, ...LYRICS_SERVICES.map(([value, label]) => ({ value, label }))], value: 'local', onChange: (v) => chooseLyrics(v) });
+  const pick = segmented({ label: 'Which lyrics', options: [{ value: 'local', label: 'Embedded' }, ...LYRICS_SERVICES.map(([value, label, short]) => ({ value, label: short ?? label }))], value: 'local', onChange: (v) => chooseLyrics(v) });
   const segs = [...pick.querySelectorAll('.seg')];
   const source = h('span', { class: 'ly-source' });
   const tagsBtn = h('button', { class: 'btn ly-save', type: 'button', title: 'Write these lyrics into the song\u2019s tags, line by line', onclick: async () => {

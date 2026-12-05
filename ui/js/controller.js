@@ -1,7 +1,7 @@
 // Connects the backend to `state`: initial load, the player's events, position polling, and
 // loading the details (tags, cover, lyrics, waveform) of whatever starts playing.
 
-import { api, bumpCover, COVER, coverUrl, listen } from './api.js';
+import { api, bumpCover, COVER, coverUrl, hooks, listen } from './api.js';
 import { asleep as hostAsleep } from './host.js';
 import { emit } from './bus.js';
 import { getPrefs, setPref } from './prefs.js';
@@ -13,10 +13,54 @@ const metaCache = new Map();
 
 /** Tags for any path, cached. Resolves to null when the file can't be read. */
 export function getMeta(path) {
-  if (!metaCache.has(path)) metaCache.set(path, api.trackMeta(path).catch(() => null));
+  if (!metaCache.has(path)) metaCache.set(path, api.trackMeta(path).then((m) => { if (m) known.set(path, m); return m; }).catch(() => null));
   return metaCache.get(path);
 }
-export function forgetMeta() { metaCache.clear(); }
+export function forgetMeta() { metaCache.clear(); known.clear(); }
+// The tags that have been read, so a song asked for again can be shown without waiting.
+const known = new Map();
+
+/**
+ * Shows a song as the one playing right now, before the backend has opened it: its title, artist and cover, with the
+ * position at 0:00. A song from the internet can take seconds to start; without this the click seems not to count.
+ * `path` is the song (or null and `entryId`, a song of the queue); `hint` are its tags when the caller has them.
+ * The real answer replaces all of this when the player says the song has started (or failed).
+ */
+function showStarting(path, hint = null, entryId = null) {
+  path = path ?? state.queue.entries.find((e) => e.id === entryId)?.path ?? null;
+  if (!path) return;
+  ++loadToken; // what was being read for the song before is of no use now
+  const meta = hint ? { path, album: '', artist: '', ...hint } : known.get(path) ?? { path, title: path.split(/[\\/]/).pop(), artist: '', album: '' };
+  state.pending = { path, at: performance.now(), duration: meta.duration_secs ?? null };
+  state.player.position_secs = 0; state.stamp = performance.now();
+  state.trackPath = path;
+  state.track = meta;
+  state.lyrics = null; state.lyricsLocal = null; state.lyricsOnline = null; state.lyricsFetched = {}; state.lyricsSource = ''; state.lyricsView = ''; state.lyricsStatus = ''; state.lyricsError = '';
+  state.waveform = null;
+  // A song of YouTube Music has no picture to ask for until the player has it registered; the real load sets it.
+  state.coverUrl = isStreamPath(path) || (/^ytmusic:/i.test(path) && !known.has(path)) ? null : coverUrl(path, COVER.big);
+  emit('track'); emit('lyrics'); emit('waveform'); emit('player');
+  if (!hint && !known.has(path)) {
+    api.trackMeta(path).then((m) => { if (m && m.title !== 'YouTube Music song' && state.pending?.path === path) { known.set(path, m); state.track = m; state.pending.duration = m.duration_secs ?? null; emit('track'); } }).catch(() => {});
+  }
+}
+
+/** Next or Previous was pressed: show the song that will follow (as far as it can be told), or the same one from the start. */
+function showSkip(dir) {
+  const { entries, current_entry: cur, repeat, shuffle } = state.queue;
+  const wanted = state.pending?.path; // pressed again before the first one started: go on from there
+  const i = wanted ? entries.findIndex((e) => e.path === wanted) : entries.findIndex((e) => e.id === cur);
+  if (i < 0 || !entries.length) return;
+  if (dir < 0 && !wanted && position() > 3) { // the player restarts the song instead of going back
+    state.player.position_secs = 0; state.stamp = performance.now(); emit('player');
+    return;
+  }
+  let j = i + dir;
+  if (j < 0 || j >= entries.length) { if (repeat === 'all' && !shuffle) j = (j + entries.length) % entries.length; else return; }
+  showStarting(entries[j].path);
+}
+hooks.starting = showStarting;
+hooks.skip = showSkip;
 
 /** Runs a backend call, showing any error as a toast instead of leaving it unhandled. */
 export async function act(promise) {
@@ -27,6 +71,7 @@ let loadToken = 0;
 
 async function loadTrack(entryId) {
   const mine = ++loadToken;
+  state.pending = null;
   const path = state.queue.entries.find((e) => e.id === entryId)?.path ?? state.queue.current?.path ?? null;
   if (!path) {
     Object.assign(state, { track: null, trackPath: null, coverUrl: null, lyrics: null, lyricsLocal: null, lyricsOnline: null, lyricsFetched: {}, lyricsSource: '', lyricsView: '', lyricsStatus: '', lyricsError: '', waveform: null });
@@ -61,7 +106,7 @@ export function lyricsOnlineAllowed() {
   return !!(o?.enabled && o.lyrics);
 }
 /** The online lyrics services the lyrics panel can switch between: [id, name]. The id is what the backend calls them. */
-export const LYRICS_SERVICES = [['better_lyrics', 'BetterLyrics'], ['lrclib', 'LRCLIB'], ['youtube_music', 'YouTube Music']];
+export const LYRICS_SERVICES = [['better_lyrics', 'BetterLyrics'], ['lrclib', 'LRCLIB'], ['youtube_music', 'YouTube Music', 'YT Music']];
 const serviceId = (name) => LYRICS_SERVICES.find(([, n]) => n === name)?.[0] ?? '';
 /**
  * Which lyrics the person last chose for songs that have their own: 'local' (the ones in the file) or the id of an
@@ -222,7 +267,10 @@ export async function initController() {
   await Promise.all([refreshPlayer(), refreshQueue(), refreshSettings(), refreshFavs().catch(() => {}), refreshStats().catch(() => {})]);
   await listen('player-event', async (ev) => {
     if (ev.type === 'track_changed' || ev.type === 'queue_changed') await refreshQueue();
-    if (ev.type === 'error') reportPlayError(ev.message);
+    if (ev.type === 'error') {
+      reportPlayError(ev.message);
+      if (state.pending) { state.pending = null; loadTrack(state.queue.current_entry).catch(() => {}); }
+    }
     if (ev.type === 'track_changed') refreshStats().catch(() => {});
     if (ev.type === 'device_changed') await refreshPlayer();
     if (ev.type === 'ended') await refreshPlayer();

@@ -3,6 +3,9 @@
 
 const T = () => window.__TAURI__;
 
+/** The controller plugs in here, so a song asked for shows on screen at once (before the backend has opened it). */
+export const hooks = { starting: null, restart: null, skip: null };
+
 export const invoke = (cmd, args) => T().core.invoke(cmd, args);
 export const listen = (event, cb) => T().event.listen(event, (e) => cb(e.payload));
 
@@ -45,10 +48,10 @@ export async function pickSave(defaultPath, filters) {
 
 export const api = {
   // transport and queue
-  setQueue: (paths, start = 0, autoplay = true) => invoke('set_queue', { paths, start, autoplay }),
-  playEntry: (id) => invoke('play_entry', { id }),
+  setQueue: (paths, start = 0, autoplay = true) => { if (autoplay) hooks.starting?.(paths[start]); return invoke('set_queue', { paths, start, autoplay }); },
+  playEntry: (id) => { hooks.starting?.(null, null, id); return invoke('play_entry', { id }); },
   pause: () => invoke('pause'), resume: () => invoke('resume'), togglePause: () => invoke('toggle_pause'), stop: () => invoke('stop'),
-  next: () => invoke('next'), previous: () => invoke('previous'), seek: (secs) => invoke('seek', { secs }),
+  next: () => { hooks.skip?.(1); return invoke('next'); }, previous: () => { hooks.skip?.(-1); return invoke('previous'); }, seek: (secs) => invoke('seek', { secs }),
   queueAppend: (paths) => invoke('queue_append', { paths }), queuePlayNext: (paths) => invoke('queue_play_next', { paths }),
   queueRemove: (id) => invoke('queue_remove', { id }), queueMove: (from, to) => invoke('queue_move', { from, to }),
   queueClear: () => invoke('queue_clear'),
@@ -87,7 +90,7 @@ export const api = {
   ytmusicMore: (token) => invoke('ytmusic_more', { token }),
   ytmusicWatch: (videoId = null, playlistId = null, radio = false) => invoke('ytmusic_watch', { videoId, playlistId, radio }),
   ytmusicPageSongs: (id, params = null) => invoke('ytmusic_page_songs', { id, params }),
-  ytmusicPlay: (ids, start = 0) => invoke('ytmusic_play', { ids, start }),
+  ytmusicPlay: (ids, start = 0, hint = null) => { if (ids[start]) hooks.starting?.(`ytmusic://${ids[start]}`, hint); return invoke('ytmusic_play', { ids, start }); },
   ytmusicHint: (id) => invoke('ytmusic_hint', { id }),
   ytmusicTools: () => invoke('ytmusic_tools'),
   ytmusicInstall: () => invoke('ytmusic_install'),

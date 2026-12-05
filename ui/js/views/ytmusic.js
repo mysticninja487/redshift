@@ -83,6 +83,8 @@ export function mountYtmusic(root) {
 
   // ---- playing ----
 
+  /** The song's tags as the list shows them, so Now playing can fill in the moment it is clicked. */
+  const hintOf = (s) => ({ title: s.title, artist: (s.artists ?? []).map((a) => a.name).join(', '), album: s.album?.name ?? '', duration_secs: s.duration_secs ?? 0 });
   const idsOf = (items) => items.filter(isSong).map((i) => i.id);
 
   /** Plays songs from a list, starting at `at`. A lone song (`radio`) starts at once and its radio is queued behind it. */
@@ -91,7 +93,7 @@ export function mountYtmusic(root) {
     const song = items[at];
     if (!song || !isSong(song)) return;
     if (radio) {
-      await act(api.ytmusicPlay([song.id], 0));
+      await act(api.ytmusicPlay([song.id], 0, hintOf(song)));
       try {
         const q = await api.ytmusicWatch(song.id, null, true);
         const next = q.items.filter((i) => isSong(i) && i.id !== song.id).map((i) => songPath(i.id));
@@ -99,7 +101,7 @@ export function mountYtmusic(root) {
       } catch (e) { /* the song plays; only the follow-ups are missing */ if (getPrefs().library.playMode === 'list') toast(msg(e), 'error'); }
       return;
     }
-    await act(api.ytmusicPlay(songs.map((s) => s.id), songs.indexOf(song)));
+    await act(api.ytmusicPlay(songs.map((s) => s.id), songs.indexOf(song), hintOf(song)));
   }
 
   async function songsOfPage(c, page) {

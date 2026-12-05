@@ -469,7 +469,7 @@ fn a_song_looked_up_ahead_starts_from_its_ready_first_block() {
 
 #[cfg(unix)]
 #[test]
-fn when_the_audio_server_refuses_the_own_lookups_address_yt_dlp_takes_over_and_it_is_remembered() {
+fn when_the_audio_server_refuses_the_own_lookups_address_yt_dlp_takes_over_for_a_while_only() {
     let dir = tempfile::tempdir().unwrap();
     let y = youtube_server(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), true);
     let mut r = youtube_rig(&y.base, dir.path(), true);
@@ -477,9 +477,12 @@ fn when_the_audio_server_refuses_the_own_lookups_address_yt_dlp_takes_over_and_i
     r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
     let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
     assert!(runs.lines().next().unwrap().contains("-o "), "yt-dlp saved the song: {runs}");
-    assert!(dir.path().join("ytcache/native-refused").is_file(), "the refusal was remembered for this version");
+    assert!(!dir.path().join("ytcache/native-refused").exists(), "a refusal is not kept for good");
     assert_eq!(y.player_calls.load(Ordering::SeqCst), 1, "the own lookup was tried once");
-    // A new run of the app does not try it again.
+    // Right after, it is not asked again (yt-dlp does the songs for now) ...
+    let _ = r.net.ytm_stream_open("ccccccccccc", Some((0, 10)), false);
+    assert_eq!(y.player_calls.load(Ordering::SeqCst), 1, "not asked again at once");
+    // ... a new run of the app tries it again.
     let before = y.player_calls.load(Ordering::SeqCst);
     let net = Arc::new(Net::new(dir.path().join("cache2"), "Redshift-test/0.0", &[]));
     net.set_enabled(true);
@@ -487,7 +490,7 @@ fn when_the_audio_server_refuses_the_own_lookups_address_yt_dlp_takes_over_and_i
     net.set_ytmusic_base_for_tests(&y.base);
     net.set_ytmusic_tools(None, None, Some(dir.path().join("ytcache")));
     let _ = net.ytm_stream_open("bbbbbbbbbbb", Some((0, 10)), false);
-    assert_eq!(y.player_calls.load(Ordering::SeqCst), before, "no lookup of its own the second time");
+    assert!(y.player_calls.load(Ordering::SeqCst) > before, "the own lookup is tried again on a new run");
 }
 
 #[cfg(unix)]

@@ -48,6 +48,8 @@ const DEBUG_KEEP: u64 = 24;
 const BLOCKED_MARK: &str = "direct-refused";
 /// The same for addresses from Redshift's own song lookup (no yt-dlp).
 const NATIVE_MARK: &str = "native-refused";
+/// How long the own lookup stays off after trouble before it is tried again.
+const NATIVE_RETRY_SECS: u64 = 180;
 
 /// What yt-dlp found out about a song's audio.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +98,8 @@ pub(super) struct State {
     pub native: AtomicU8,
     /// Songs in a row the audio server refused with new addresses; one odd song must not end the own lookup.
     pub native_strikes: AtomicU8,
+    /// When the own lookup was last switched off (seconds), so it is tried again after a while.
+    pub native_off_at: AtomicU64,
     /// The first block of songs that are about to be played (id -> bytes, whole size, content type), so a song starts without a wait.
     pub first_blocks: Mutex<std::collections::HashMap<String, (Vec<u8>, Option<u64>, String)>>,
     /// When the person last started a song (for the time from the click to the sound).
@@ -181,8 +185,13 @@ impl Net {
         // The audio server refused Redshift's own requests on an earlier run of this very version: do not ask again.
         let known = self.ytm.cache_dir.read().as_ref().and_then(|c| std::fs::read_to_string(c.join(BLOCKED_MARK)).ok()).is_some_and(|v| v.trim() == env!("CARGO_PKG_VERSION"));
         self.ytm.blocked.store(known, Ordering::Relaxed);
-        let native_refused = self.ytm.cache_dir.read().as_ref().and_then(|c| std::fs::read_to_string(c.join(NATIVE_MARK)).ok()).is_some_and(|v| v.trim() == env!("CARGO_PKG_VERSION"));
-        self.ytm.native.store(if native_refused { 2 } else { 0 }, Ordering::Release);
+        // The own lookup is asked again on every run (an earlier "no" must not keep it off for good).
+        if let Some(c) = self.ytm.cache_dir.read().as_ref() {
+            let _ = std::fs::remove_file(c.join(NATIVE_MARK));
+        }
+        self.ytm.native.store(0, Ordering::Release);
+        self.ytm.native_off_at.store(0, Ordering::Relaxed);
+        self.ytm.native_strikes.store(0, Ordering::Relaxed);
         self.ytm.direct_works.store(false, Ordering::Relaxed);
         self.ytm.direct_check.store(false, Ordering::Relaxed);
     }
@@ -196,13 +205,23 @@ impl Net {
         }
     }
 
-    /// Remembers (for this version of Redshift) that the audio server refuses addresses from the own song lookup.
-    pub(super) fn ytm_remember_native_refused(&self) {
+    /// Switches the own song lookup off for a while (yt-dlp does the songs); it is tried again after a few minutes.
+    pub(super) fn ytm_native_off(&self) {
+        self.ytm.native_off_at.store(super::now_secs(), Ordering::Relaxed);
         self.ytm.native.store(2, Ordering::Release);
-        if let Some(c) = self.ytm.cache_dir.read().clone() {
-            let _ = std::fs::create_dir_all(&c);
-            let _ = std::fs::write(c.join(NATIVE_MARK), env!("CARGO_PKG_VERSION"));
+    }
+
+    /// After a few minutes of being switched off the own lookup gets another try (the network may have been busy).
+    pub(super) fn ytm_native_retry_due(&self) -> bool {
+        if self.ytm.native.load(Ordering::Acquire) != 2 {
+            return false;
         }
+        let off = self.ytm.native_off_at.load(Ordering::Relaxed);
+        let due = off != 0 && super::now_secs().saturating_sub(off) >= NATIVE_RETRY_SECS && self.ytm.native.compare_exchange(2, 0, Ordering::AcqRel, Ordering::Acquire).is_ok();
+        if due {
+            self.record_ytm_public("YouTube Music: trying the own song lookup again", "https://www.youtube.com/", None, None);
+        }
+        due
     }
 
     /// Asks the audio server directly again (the person pressed the test button, or yt-dlp was updated).
@@ -225,6 +244,8 @@ impl Net {
         self.ytm.direct_works.store(false, Ordering::Relaxed);
         self.ytm.direct_check.store(false, Ordering::Relaxed);
         self.ytm.native.store(0, Ordering::Release);
+        self.ytm.native_off_at.store(0, Ordering::Relaxed);
+        self.ytm.native_strikes.store(0, Ordering::Relaxed);
         self.ytm.first_blocks.lock().clear();
         if let Some(c) = self.ytm.cache_dir.read().clone() {
             let _ = std::fs::remove_file(c.join(NATIVE_MARK));

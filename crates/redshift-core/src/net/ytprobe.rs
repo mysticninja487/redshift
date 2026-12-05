@@ -158,6 +158,9 @@ impl Net {
         for (n, c) in [None, Some("visionos")].into_iter().enumerate() {
             clients.push(self.probe_client(id, c, n == 0));
         }
+        // The person asked for a fresh look: the own song lookup is decided anew with the next song.
+        self.ytm.native.store(0, std::sync::atomic::Ordering::Release);
+        self.ytm.native_off_at.store(0, std::sync::atomic::Ordering::Relaxed);
         Ok(json!({"id": id, "proxy": proxy_facts(), "ytdlp_debug": self.ytdlp_debug_header(), "native": native, "clients": clients, "direct_refused_before": self.ytm.blocked.load(std::sync::atomic::Ordering::Relaxed)}))
     }
 

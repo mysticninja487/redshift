@@ -108,7 +108,10 @@
 .ly-online { flex-wrap: wrap; row-gap: 6px; }
 .ly-online [hidden] { display: none !important; }
 .ly-online .segmented { font-size: .66rem; letter-spacing: .04em; text-transform: none; }
-.ly-online .seg { padding: 3px 9px; }
+.ly-online .segmented { flex-wrap: nowrap; max-width: 100%; }
+.ly-online .seg { padding: 3px 9px; white-space: nowrap; flex: none; }
+/* The skins give the picked choice their own colours; on the lyrics panel it is always the accent, so it reads on any surface. */
+.ly-online .seg[aria-checked="true"] { background: var(--accent); color: var(--on-accent); }
 .ly-online .seg.is-none { opacity: .55; text-decoration: line-through; text-decoration-thickness: 1px; }
 .ly-online .seg[hidden] { display: none; }
 .ly-source { flex: 1 1 8ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

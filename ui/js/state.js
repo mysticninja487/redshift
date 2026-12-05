@@ -24,10 +24,21 @@ export const state = {
   view: 'now',             // 'now' | 'library' | 'radio' | 'server' | 'archive' | 'ytmusic' | 'stats' | 'settings'
   scan: null,              // library scan progress while one runs
   stamp: 0,                // performance.now() when player.position_secs was read
+  pending: null,           // a song just asked for and not playing yet: { path, at, duration } (shown at once, position 0)
 };
+
+/** How long a song that was asked for may stay "starting" before the screen goes back to what the player says. */
+const PENDING_MAX_MS = 30000;
+/** The song that was just asked for, if it has not started yet. */
+export function starting() {
+  const s = state.pending;
+  if (s && performance.now() - s.at > PENDING_MAX_MS) state.pending = null;
+  return state.pending;
+}
 
 /** Playback position in seconds, moving smoothly between the backend's updates. */
 export function position() {
+  if (starting()) return 0;
   const p = state.player;
   if (p.status !== 'playing') return p.position_secs;
   return p.position_secs + (performance.now() - state.stamp) / 1000;
@@ -35,6 +46,8 @@ export function position() {
 
 /** Length of the playing track, from the player or the tags. */
 export function duration() {
+  const s = starting();
+  if (s) return s.duration ?? 0;
   return state.queue.current?.duration_secs ?? state.track?.duration_secs ?? state.waveform?.duration_secs ?? 0;
 }
 export const isPlaying = () => state.player.status === 'playing';
