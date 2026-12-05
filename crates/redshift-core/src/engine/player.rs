@@ -787,7 +787,8 @@ impl Core {
                 Err(e) => {
                     self.emit(PlayerEvent::Error { message: format!("{}: {e}", file_name(&entry.path)) });
                     attempts += 1;
-                    if !skip_on_error || attempts >= self.queue.len() || self.queue.advance().is_none() {
+                    // Three songs in a row that cannot be played stop it: skipping through a whole queue helps nobody.
+                    if !skip_on_error || attempts >= self.queue.len().min(3) || self.queue.advance().is_none() {
                         self.halt();
                         return false;
                     }

@@ -310,8 +310,9 @@ impl Net {
             }
         };
         let mut statuses = Vec::new();
-        // The way yt-dlp's own addresses were answered first: the range in the address, a browser's UA.
-        for (query, client_ua) in [(true, false), (true, true), (false, false), (false, true)] {
+        // An ordinary Range header first: its answer (206) says how large the song is. The range in the
+        // address is the second choice (its answer is a plain 200 with no size).
+        for (query, client_ua) in [(false, false), (false, true), (true, false), (true, true)] {
             let mut tryout = r.clone();
             tryout.headers = vec![("User-Agent".into(), if client_ua { c.ua } else { BROWSER_UA }.into()), ("Accept-Language".into(), "en-US,en;q=0.5".into())];
             match self.ytm_open_audio(&tryout, Some((0, CHECK_BYTES - 1)), false, query) {

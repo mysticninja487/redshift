@@ -1280,6 +1280,9 @@ fn main() {
             std::thread::Builder::new().name("player-events".into()).spawn(move || {
                 for event in events {
                     let _ = handle.emit("player-event", &event);
+                    if let redshift_core::engine::PlayerEvent::Error { message } = &event {
+                        notifier.note_player_error(message);
+                    }
                     if matches!(event, redshift_core::engine::PlayerEvent::TrackChanged { entry_id: Some(_) }) {
                         // YouTube Music songs next in the queue are looked up now, off the player's thread.
                         notifier.ytmusic_started();

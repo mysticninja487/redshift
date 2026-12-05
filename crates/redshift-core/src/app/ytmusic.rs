@@ -291,6 +291,11 @@ impl App {
         }
     }
 
+    /// The player could not play a song: kept in the request log too, so a diagnostic file shows it.
+    pub fn note_player_error(&self, message: &str) {
+        self.net.note("Player: could not play", Some(message.chars().take(300).collect()));
+    }
+
     /// A track started: says in the request log how long a YouTube Music song took after the click.
     pub fn ytmusic_started(&self) {
         self.net.ytm_report_start();

@@ -612,6 +612,15 @@ impl Net {
         log.push_back(super::RequestRecord { time: super::now_secs(), purpose: purpose.to_string(), host: "youtube.com (via yt-dlp)".into(), url: url.to_string(), status, bytes: 0, cached: false, error });
     }
 
+    /// Writes a line into the request log (and so the diagnostic file) that is not a request: what the player ran into.
+    pub fn note(&self, purpose: &str, error: Option<String>) {
+        let mut log = self.log.lock();
+        if log.len() >= super::LOG_LEN {
+            log.pop_front();
+        }
+        log.push_back(super::RequestRecord { time: super::now_secs(), purpose: purpose.to_string(), host: "Redshift".into(), url: String::new(), status: None, bytes: 0, cached: false, error });
+    }
+
     /// Looks the song up ahead of time, so it starts without the wait. Failures are ignored.
     pub fn ytm_prefetch(self: &std::sync::Arc<Self>, ids: Vec<String>) {
         if !self.enabled() || !self.ytmusic_on() || self.ytm.ytdlp.read().is_none() {

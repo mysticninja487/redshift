@@ -50,7 +50,7 @@ function showSkip(dir) {
   const { entries, current_entry: cur, repeat, shuffle } = state.queue;
   const wanted = state.pending?.path; // pressed again before the first one started: go on from there
   const i = wanted ? entries.findIndex((e) => e.path === wanted) : entries.findIndex((e) => e.id === cur);
-  if (i < 0 || !entries.length) return;
+  if (i < 0 || !entries.length || repeat === 'one') return;
   if (dir < 0 && !wanted && position() > 3) { // the player restarts the song instead of going back
     state.player.position_secs = 0; state.stamp = performance.now(); emit('player');
     return;
@@ -267,6 +267,8 @@ export async function initController() {
   await Promise.all([refreshPlayer(), refreshQueue(), refreshSettings(), refreshFavs().catch(() => {}), refreshStats().catch(() => {})]);
   await listen('player-event', async (ev) => {
     if (ev.type === 'track_changed' || ev.type === 'queue_changed') await refreshQueue();
+    // What was shown at once is now the player's own answer (or the song was the one already playing: nothing else says so).
+    if (ev.type === 'track_changed' && state.pending) { state.pending = null; await loadTrack(state.queue.current_entry); await refreshPlayer(); }
     if (ev.type === 'error') {
       reportPlayError(ev.message);
       if (state.pending) { state.pending = null; loadTrack(state.queue.current_entry).catch(() => {}); }

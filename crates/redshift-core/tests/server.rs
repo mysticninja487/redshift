@@ -316,7 +316,7 @@ fn fake_ytdlp(dir: &std::path::Path, stream: &str, audio: &std::path::Path) -> s
     use std::os::unix::fs::PermissionsExt;
     // With `-o <template>` it "downloads" the fixture next to it; otherwise it prints a song's details.
     let script = format!(
-        "#!/bin/sh\necho \"$@\" >> '{runs}'\nout=''; prev=''\nfor a in \"$@\"; do if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi; prev=\"$a\"; done\nif [ -n \"$out\" ]; then base=\"${{out%.%(ext)s}}\"; size=$(wc -c < '{audio}'); echo \"{{\\\"url\\\": \\\"{stream}/videoplayback?expire=4102444800\\\", \\\"ext\\\": \\\"m4a\\\", \\\"filesize\\\": $size, \\\"http_headers\\\": {{}}}}\"; cp '{audio}' \"$base.m4a.part\"; sleep 0.2; mv \"$base.m4a.part\" \"$base.m4a\"; exit 0; fi\necho '{{\"url\": \"{stream}/videoplayback?expire=4102444800\", \"ext\": \"m4a\", \"acodec\": \"mp4a.40.2\", \"http_headers\": {{\"User-Agent\": \"Fake/1\"}}}}'\n",
+        "#!/bin/sh\necho \"$@\" >> '{runs}'\nout=''; prev=''\nfor a in \"$@\"; do if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi; prev=\"$a\"; done\nif [ -n \"$out\" ]; then base=\"${{out%.%(ext)s}}\"; size=$(wc -c < '{audio}'); echo \"{{\\\"url\\\": \\\"{stream}/videoplayback?expire=4102444800\\\", \\\"ext\\\": \\\"m4a\\\", \\\"filesize\\\": $size, \\\"http_headers\\\": {{}}}}\"; cp '{audio}' \"$base.m4a.part\"; sleep 0.2; mv \"$base.m4a.part\" \"$base.m4a\"; exit 0; fi\nsize=$(wc -c < '{audio}')\necho \"{{\\\"url\\\": \\\"{stream}/videoplayback?expire=4102444800\\\", \\\"ext\\\": \\\"m4a\\\", \\\"acodec\\\": \\\"mp4a.40.2\\\", \\\"filesize\\\": $size, \\\"http_headers\\\": {{\\\"User-Agent\\\": \\\"Fake/1\\\"}}}}\"\n",
         runs = dir.join("runs.txt").display(),
         audio = audio.display()
     );
@@ -491,6 +491,20 @@ fn when_the_audio_server_refuses_the_own_lookups_address_yt_dlp_takes_over_for_a
     net.set_ytmusic_tools(None, None, Some(dir.path().join("ytcache")));
     let _ = net.ytm_stream_open("bbbbbbbbbbb", Some((0, 10)), false);
     assert!(y.player_calls.load(Ordering::SeqCst) > before, "the own lookup is tried again on a new run");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_range_in_the_address_still_gives_the_size_of_the_whole_song() {
+    // The real audio server answers a range in the address with a plain 200 whose Content-Length is only
+    // that range: the song must not look one block long (it was cut off after the first block).
+    let dir = tempfile::tempdir().unwrap();
+    let y = youtube_server(vec![7u8; 700_000], false);
+    let r = youtube_rig(&y.base, dir.path(), true);
+    let first = r.net.ytm_stream_open("aaaaaaaaaaa", Some((0, 262_143)), false).unwrap();
+    assert_eq!(first.total, Some(700_000), "the size of the song, not of the block");
+    let second = r.net.ytm_stream_open("aaaaaaaaaaa", Some((262_144, 524_287)), false).unwrap();
+    assert_eq!((second.status, second.total), (206, Some(700_000)));
 }
 
 #[cfg(unix)]

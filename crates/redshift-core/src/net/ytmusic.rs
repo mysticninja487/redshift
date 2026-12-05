@@ -710,10 +710,13 @@ impl Net {
                 }
                 let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_string());
                 let content_type = header("content-type").unwrap_or_default().split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+                // A range given in the address is answered with a plain 200 whose Content-Length is just
+                // that range, so it says nothing about the song's size (the song would look one block long).
                 let total = header("content-range")
                     .and_then(|v| v.rsplit('/').next().and_then(|n| n.trim().parse::<u64>().ok()))
-                    .or_else(|| if status == 200 { header("content-length").and_then(|n| n.parse().ok()) } else { None })
-                    .or(r.filesize.filter(|_| status == 200 || status == 206));
+                    .or_else(|| if status == 200 && !by_query { header("content-length").and_then(|n| n.parse().ok()) } else { None })
+                    .or(r.filesize.filter(|_| status == 200 || status == 206))
+                    .or_else(|| current.split_once('?').and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix("clen=")?.parse().ok())).filter(|_| status == 200 || status == 206));
                 let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
                 // A range given in the address comes back as a plain 200 holding just that range.
                 let status = if by_query && status == 200 { 206 } else { status };
