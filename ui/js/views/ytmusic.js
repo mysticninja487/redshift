@@ -234,7 +234,13 @@ export function mountYtmusic(root) {
       if (shown < rows.length) wrap.append(button(`Show ${rows.length - shown} more`, (e) => { shown = rows.length; fill(); e.currentTarget.remove(); }, { cls: 'sv-more' }));
       bodyEl = wrap;
     } else {
-      bodyEl = h('div', { class: `yt-cards${s.items.every((i) => i.kind === 'category') ? ' is-categories' : ''}`, style: { '--tile': `${Math.min(getPrefs().library.albumSize ?? 190, 200)}px` } }, s.items.map(card));
+      const categories = s.items.every((i) => i.kind === 'category');
+      const cards = h('div', { class: `yt-cards${categories ? ' is-categories' : ''}`, style: { '--tile': `${Math.min(getPrefs().library.albumSize ?? 190, 200)}px` } }, s.items.map(card));
+      // A row of cards scrolls sideways: arrows appear on hover (or focus) and move it by most of a screenful.
+      const slide = (dir) => cards.scrollBy({ left: dir * Math.max(200, cards.clientWidth * 0.85), behavior: 'smooth' });
+      bodyEl = categories ? cards : h('div', { class: 'yt-rail' }, cards,
+        h('button', { class: 'yt-arrow left', type: 'button', title: 'Scroll left', 'aria-label': 'Scroll left', onclick: () => slide(-1) }, icon('chevronLeft', 18)),
+        h('button', { class: 'yt-arrow right', type: 'button', title: 'Scroll right', 'aria-label': 'Scroll right', onclick: () => slide(1) }, icon('chevronRight', 18)));
     }
     const more = s.continuation ? button('Show more', async (e) => {
       const b = e.currentTarget; b.disabled = true;
@@ -247,7 +253,36 @@ export function mountYtmusic(root) {
     return h('section', { class: 'yt-shelf' }, head, bodyEl, more);
   }
 
+  /** An artist's page opens with a wide banner: their picture large behind the name and the main buttons. */
+  function artistHero(page, c) {
+    const meta = [page.subtitle, page.stats].filter(Boolean).join(' \u00b7 ');
+    const bg = coverOf(page.thumb, '');
+    return h('div', { class: 'yt-hero', style: bg ? { '--hero': `url("${bg}")` } : {} },
+      h('div', { class: 'yt-hero-text' },
+        h('h2', { class: 'yt-hero-title', translate: 'no' }, page.title),
+        meta ? h('div', { class: 'yt-hero-meta' }, meta) : null,
+        h('div', { class: 'detail-actions' },
+          button('Shuffle', () => playPage(c, page, 'shuffle'), { cls: 'primary', iconName: 'shuffle' }),
+          button('Radio', () => playPage(c, page, 'play'), { iconName: 'radio' }),
+          button('Add to queue', () => playPage(c, page, 'queue'), { iconName: 'queue' }))),
+      page.description ? h('p', { class: 'yt-hero-desc', translate: 'no' }, page.description) : null);
+  }
+
+  /** The best match for a search: a large card with its picture, what it is, and a play button. */
+  function topCard(it, page) {
+    const kindName = { song: 'Song', video: 'Video', album: 'Album', artist: 'Artist', playlist: 'Playlist' }[it.kind] ?? '';
+    const el = h('div', { class: `yt-topcard${it.kind === 'artist' ? ' is-artist' : ''}`, role: 'button', tabindex: '0', onclick: () => open(it), onkeydown: (e) => { if (e.key === 'Enter') open(it); } },
+      cover(it.thumb, it.id, 'yt-top-cover', 480),
+      h('div', { class: 'yt-top-text' },
+        h('span', { class: 'yt-top-title', translate: 'no' }, it.title),
+        h('span', { class: 'yt-top-sub', translate: 'no' }, [kindName, sub(it)].filter(Boolean).join(' \u00b7 ')),
+        h('button', { class: 'btn primary yt-top-play', type: 'button', title: isSong(it) ? 'Play' : 'Open', 'aria-label': `${isSong(it) ? 'Play' : 'Open'} ${it.title}`, onclick: (e) => { e.stopPropagation(); open(it); } }, icon(isSong(it) ? 'play' : 'chevronRight', 16), isSong(it) ? ' Play' : ' Open')));
+    el.addEventListener('contextmenu', itemMenu(it, [it], 0));
+    return el;
+  }
+
   function pageHead(page, c) {
+    if (page.kind === 'artist') return artistHero(page, c);
     const round = page.kind === 'artist';
     const meta = [page.subtitle, page.stats].filter(Boolean).join(' · ');
     return h('div', { class: 'detail-head' }, cover(page.thumb, '', `detail-cover${round ? ' is-artist' : ''}`, 480),
@@ -287,7 +322,18 @@ export function mountYtmusic(root) {
   function pageView(c, page) {
     const isPage = c.kind === 'page';
     const detailed = isPage && (page.kind === 'album' || page.kind === 'artist' || page.kind === 'playlist') && page.title;
-    const sections = page.sections.map((s) => shelf(s, page, c)).filter(Boolean);
+    let sections = page.sections.map((s) => shelf(s, page, c)).filter(Boolean);
+    // On a search for everything, the Top result sits beside the first list of songs, as in other music apps.
+    if (c.kind === 'search' && !filter) {
+      const ti = page.sections.findIndex((s) => s.title === 'Top result' && s.items.length);
+      const si = page.sections.findIndex((s) => s.items.filter(isSong).length >= 2);
+      if (ti >= 0 && si >= 0 && ti !== si) {
+        const top = page.sections[ti], list = page.sections[si];
+        const side = shelf({ ...list, items: list.items.slice(0, 5), more: null, continuation: null }, page, c);
+        const rest = page.sections.filter((_, i) => i !== ti && i !== si).map((x) => shelf(x, page, c)).filter(Boolean);
+        sections = [h('div', { class: 'yt-top' }, topCard(top.items[0], page), side), ...rest];
+      }
+    }
     const more = page.continuation ? button('Show more', async (e) => {
       const b = e.currentTarget; b.disabled = true;
       try {
@@ -301,7 +347,7 @@ export function mountYtmusic(root) {
     return h('div', { class: 'detail yt-page' },
       isPage ? crumb(stack.length > 1 ? `Back to ${stack[stack.length - 2].title || 'previous'}` : 'Back', back) : null,
       detailed ? pageHead(page, c) : (isPage && page.title ? h('h2', { class: 'detail-title yt-page-title', translate: 'no' }, page.title) : null),
-      detailed && page.description ? h('p', { class: 'ar-desc', translate: 'no' }, page.description) : null,
+      detailed && page.description && page.kind !== 'artist' ? h('p', { class: 'ar-desc', translate: 'no' }, page.description) : null,
       ...sections, empty, more);
   }
 

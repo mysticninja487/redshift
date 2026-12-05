@@ -61,7 +61,7 @@ export function lyricsOnlineAllowed() {
   return !!(o?.enabled && o.lyrics);
 }
 /** The online lyrics services the lyrics panel can switch between: [id, name]. The id is what the backend calls them. */
-export const LYRICS_SERVICES = [['better_lyrics', 'BetterLyrics'], ['lrclib', 'LRCLIB']];
+export const LYRICS_SERVICES = [['better_lyrics', 'BetterLyrics'], ['lrclib', 'LRCLIB'], ['youtube_music', 'YouTube Music']];
 const serviceId = (name) => LYRICS_SERVICES.find(([, n]) => n === name)?.[0] ?? '';
 /**
  * Which lyrics the person last chose for songs that have their own: 'local' (the ones in the file) or the id of an

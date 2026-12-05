@@ -242,6 +242,8 @@ pub enum LyricsProvider {
     Auto,
     BetterLyrics,
     Lrclib,
+    /// The plain, untimed lyrics YouTube Music itself shows; only for its own songs.
+    YoutubeMusic,
 }
 
 /// Lyrics found online, ready to show and to save.
@@ -840,7 +842,10 @@ impl App {
         if !o.enabled || !o.lyrics {
             return Err(Error::Offline);
         }
-        if !meta::is_audio_file(path) {
+        // Songs from a server, the Internet Archive or YouTube Music have no file name to look at; they are asked for too.
+        let ytm_id = crate::util::ytmusic_song_id(path);
+        let remote = ytm_id.is_some() || crate::util::server_song_id(path).is_some() || crate::util::archive_song_parts(path).is_some();
+        if !remote && !meta::is_audio_file(path) {
             return Ok(None);
         }
         let m = self.track_meta(path)?;
@@ -852,13 +857,15 @@ impl App {
         let query = (title, m.artist.clone(), Some(m.album.clone()).filter(|a| !a.trim().is_empty()), Some(m.duration_secs).filter(|d| *d > 0.0));
         let chosen = only.filter(|p| *p != LyricsProvider::Auto).unwrap_or(o.lyrics_provider);
         let order: &[LyricsProvider] = match chosen {
+            LyricsProvider::Auto if ytm_id.is_some() => &[LyricsProvider::BetterLyrics, LyricsProvider::Lrclib, LyricsProvider::YoutubeMusic],
             LyricsProvider::Auto => &[LyricsProvider::BetterLyrics, LyricsProvider::Lrclib],
             LyricsProvider::BetterLyrics => &[LyricsProvider::BetterLyrics],
             LyricsProvider::Lrclib => &[LyricsProvider::Lrclib],
+            LyricsProvider::YoutubeMusic => &[LyricsProvider::YoutubeMusic],
         };
         let mut failure = None;
         for provider in order {
-            match self.lyrics_from(*provider, &query) {
+            match self.lyrics_from(*provider, &query, ytm_id.as_deref()) {
                 Ok(Some(found)) => return Ok(Some(found)),
                 Ok(None) => {}
                 Err(Error::Offline) => return Err(Error::Offline),
@@ -869,7 +876,25 @@ impl App {
         failure.map_or(Ok(None), Err)
     }
 
-    fn lyrics_from(&self, provider: LyricsProvider, (title, artist, album, duration_secs): &(String, String, Option<String>, Option<f64>)) -> Result<Option<OnlineLyrics>> {
+    fn lyrics_from(&self, provider: LyricsProvider, (title, artist, album, duration_secs): &(String, String, Option<String>, Option<f64>), ytm_id: Option<&str>) -> Result<Option<OnlineLyrics>> {
+        if provider == LyricsProvider::YoutubeMusic {
+            let Some(id) = ytm_id else { return Ok(None) };
+            if !self.net.ytmusic_on() {
+                return Ok(None);
+            }
+            // With YouTube Music switched off this is simply not available (the other services still answered).
+            let found = match self.net.ytm_lyrics(id) {
+                Ok(f) => f,
+                Err(Error::Offline) => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            let Some(text) = found.filter(|t| !t.trim().is_empty()) else { return Ok(None) };
+            let lyrics = lyrics::parse(&text, LyricsSource::Online);
+            if lyrics.lines.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(OnlineLyrics { lyrics: Some(lyrics), tag_text: text.clone(), text, synced: false, word_synced: false, instrumental: false, provider: "YouTube Music" }));
+        }
         if provider == LyricsProvider::BetterLyrics {
             let q = betterlyrics::Query { title: title.clone(), artist: artist.clone(), album: album.clone(), duration_secs: *duration_secs };
             let Some(f) = betterlyrics::lookup(&self.net, &q)? else { return Ok(None) };
@@ -2436,6 +2461,20 @@ mod tests {
         fs::write(&txt, "x").unwrap();
         assert!(app.online_lyrics(&txt, None).unwrap().is_none());
         assert!(app.net_log().is_empty());
+    }
+
+    #[test]
+    fn songs_that_are_not_files_are_looked_up_too_but_youtube_musics_own_lyrics_need_its_switch() {
+        let state = tempfile::tempdir().unwrap();
+        let app = open(state.path());
+        app.set_online(OnlineSettings { enabled: true, ytmusic: false, ..OnlineSettings::default() });
+        // With YouTube Music off, its own lyrics are not available, and nothing is asked of the network.
+        let found = app.online_lyrics(Path::new("ytmusic://dQw4w9WgXcQ"), Some(LyricsProvider::YoutubeMusic)).unwrap();
+        assert!(found.is_none());
+        assert!(app.net_log().is_empty());
+        // Only a ytmusic:// song can have them.
+        assert!(app.online_lyrics(Path::new("subsonic://abc"), Some(LyricsProvider::YoutubeMusic)).unwrap().is_none());
+        assert_eq!(serde_json::to_string(&LyricsProvider::YoutubeMusic).unwrap(), "\"youtube_music\"");
     }
 
     #[test]

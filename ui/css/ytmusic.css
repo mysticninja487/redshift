@@ -47,3 +47,36 @@
 .yt-page > .crumb { align-self: flex-start; }
 .yt-table, .yt-table .yt-songs { flex: none; height: auto; min-height: 0; }
 @media (max-width: 640px) { .yt-page .detail-head { flex-wrap: wrap; } .yt-page .detail-cover { width: 160px; height: 160px; } }
+
+/* Rows of cards scroll sideways, with arrows that appear on hover. */
+.yt-rail { position: relative; }
+.yt-arrow { position: absolute; top: calc(var(--tile, 180px) / 2 - 18px); width: 36px; height: 36px; border-radius: 50%; border: var(--bw) solid var(--line); background: color-mix(in srgb, var(--bg2) 92%, transparent); color: var(--fg); display: grid; place-items: center; opacity: 0; transition: opacity .15s; z-index: 2; box-shadow: 0 4px 14px rgba(0, 0, 0, .3); }
+.yt-arrow.left { left: -10px; }
+.yt-arrow.right { right: -10px; }
+.yt-rail:hover .yt-arrow, .yt-arrow:focus-visible { opacity: 1; }
+.yt-arrow:hover { background: var(--accent); color: var(--on-accent, #fff); border-color: var(--accent); }
+@media (hover: none) { .yt-arrow { display: none; } }
+
+/* An artist's page: a wide banner with the picture behind the name and the buttons. */
+.yt-hero { position: relative; min-height: 260px; margin: 0 calc(var(--pad, 16px) * -1); padding: 40px calc(var(--pad, 16px) + 6px) 24px; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; overflow: hidden; border-radius: var(--r-panel); background: var(--bg2); }
+.yt-hero::before { content: ""; position: absolute; inset: 0; background: var(--hero, none) center 22% / cover no-repeat; opacity: .55; }
+.yt-hero::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, var(--bg) 0%, color-mix(in srgb, var(--bg) 45%, transparent) 55%, transparent 100%); }
+.yt-hero > * { position: relative; z-index: 1; }
+.yt-hero-title { margin: 0; font-family: var(--font-display); font-size: clamp(2rem, 5vw, 3.4rem); font-weight: 700; line-height: 1.05; }
+.yt-hero-meta { color: var(--fg2); font-size: .9rem; }
+.yt-hero-desc { margin: 0; max-width: 70ch; color: var(--fg2); font-size: .88rem; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Search: the Top result beside the first songs. */
+.yt-top { display: grid; grid-template-columns: minmax(260px, 380px) minmax(0, 1fr); gap: 22px; align-items: start; }
+.yt-topcard { display: flex; flex-direction: column; gap: 14px; padding: 18px; border: var(--bw) solid var(--line); border-radius: var(--r-panel); background: color-mix(in srgb, var(--bg2) 88%, transparent); cursor: pointer; }
+.yt-topcard:hover { border-color: var(--fg3); }
+.yt-top-cover { width: 120px; height: 120px; border-radius: 8px; position: relative; overflow: hidden; flex: none; background: color-mix(in srgb, var(--fg) 8%, var(--bg2)); }
+.yt-top-cover .cover-ph { display: none; }
+.yt-top-cover .cover-img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; }
+.yt-top-cover.has-cover .cover-img { opacity: 1; }
+.yt-topcard.is-artist .yt-top-cover { border-radius: 50%; }
+.yt-top-text { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; min-width: 0; }
+.yt-top-title { font-family: var(--font-display); font-size: 1.6rem; font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
+.yt-top-sub { color: var(--fg2); font-size: .86rem; }
+.yt-top-play { margin-top: 10px; }
+@media (max-width: 860px) { .yt-top { grid-template-columns: minmax(0, 1fr); } }

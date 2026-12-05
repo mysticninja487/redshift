@@ -5,7 +5,7 @@ import { api } from '../api.js';
 import { act, chooseLyrics, LYRICS_SERVICES, lyricsOnlineAllowed, saveOnlineLyrics, saveOnlineLyricsToTags, searchOnlineLyrics } from '../controller.js';
 import { askToGoOnline, online } from '../online.js';
 import { get } from '../prefs.js';
-import { isLive, isPlaying, position, state } from '../state.js';
+import { isLive, isPlaying, isServerPath, isYtmusicPath, position, state } from '../state.js';
 import { h, toast } from '../util.js';
 import { icon } from '../ui/icons.js';
 import { confirmDialog } from '../ui/dialog.js';
@@ -78,11 +78,13 @@ export function mount(el) {
     segs[0].hidden = !local; // nothing to go back to when the song has no lyrics of its own
     pick.set(showingOnline ? state.lyricsSource : 'local');
     LYRICS_SERVICES.forEach(([id], k) => {
+      // YouTube Music's own lyrics exist only for its songs.
+      if (id === 'youtube_music') segs[k + 1].hidden = !isYtmusicPath(state.trackPath);
       const none = state.lyricsFetched[id] === 'none';
       segs[k + 1].classList.toggle('is-none', none);
       segs[k + 1].title = none ? 'Nothing found there for this song' : '';
     });
-    actions.hidden = !showingOnline;
+    actions.hidden = !showingOnline || isServerPath(state.trackPath); // a song that is not a file has nothing to save next to
     const o = state.lyricsOnline;
     source.textContent = st === 'searching' ? 'Looking online\u2026' : st === 'none' ? 'Nothing found online' : st === 'instrumental' ? 'Listed as instrumental' : st === 'error' ? 'Could not look up lyrics'
       : showingOnline ? (o.word_synced ? 'Word by word' : o.synced ? 'Line by line' : 'Not timed') : '';
