@@ -12,6 +12,7 @@ import { mountLayout } from './layout.js';
 import { toggleAmbient } from './ambient.js';
 import { sleepButton } from './sleep.js';
 import { speedButton } from './speed.js';
+import { frameCustom, initFrame, windowControls } from './winframe.js';
 import { initHost } from './host.js';
 import { cfg, featureOn, flushPrefs, followOtherWindows, getPrefs, isComparing, loadPrefs, set, setPref, setSkin, takeMigrated } from './prefs.js';
 import { skins } from './skins.js';
@@ -84,9 +85,32 @@ function buildChrome() {
   const current = (b, v) => (b.dataset.view === 'online' ? isOnlineView(v) : b.dataset.view === v);
   on('view', (v) => { if (isOnlineView(v)) rememberOnline(v); nav.querySelectorAll('.nav-btn').forEach((b) => b.setAttribute('aria-current', String(current(b, v)))); });
   nav.querySelectorAll('.nav-btn').forEach((b) => b.setAttribute('aria-current', String(current(b, state.view))));
-  return h('header', { class: 'chrome' },
+  // With Redshift's own title bar the right-hand corner belongs to the window buttons, so the occasional
+  // tools (speed, sleep timer, ambient, mini player, fullscreen) sit behind a "more" button.
+  const custom = frameCustom();
+  const secondary = [speedButton(), sleepButton(), ambient, mini, full];
+  let tools = secondary;
+  if (custom) {
+    const group = h('div', { class: 'more-group', role: 'group', 'aria-label': 'More tools', hidden: true }, secondary);
+    const moreBtn = iconButton('more', 'More: speed, sleep timer, ambient mode, mini player, fullscreen', () => setMore(group.hidden), { cls: 'more-btn', size: 20 });
+    const away = (e) => { if (!group.contains(e.target) && !moreBtn.contains(e.target) && !e.target.closest('.rate-pop, .menu')) setMore(false); };
+    const key = (e) => { if (e.key === 'Escape') { setMore(false); moreBtn.focus(); } };
+    const setMore = (open) => {
+      group.hidden = !open;
+      moreBtn.setAttribute('aria-expanded', String(open));
+      document[open ? 'addEventListener' : 'removeEventListener']('pointerdown', away, true);
+      document[open ? 'addEventListener' : 'removeEventListener']('keydown', key, true);
+    };
+    moreBtn.setAttribute('aria-haspopup', 'true'); moreBtn.setAttribute('aria-expanded', 'false');
+    // A dot on the button while the speed is changed or a sleep timer runs, since their badges are out of sight.
+    new MutationObserver(() => moreBtn.classList.toggle('has-active', !!group.querySelector('.sleep-left:not([hidden])'))).observe(group, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    tools = [h('div', { class: 'more-wrap' }, moreBtn, group)];
+  }
+  const header = h('header', { class: 'chrome' },
     h('div', { class: 'brand' }, h('span', { class: 'brand-mark', 'aria-hidden': 'true' }), h('span', { class: 'brand-name' }, 'Redshift')),
-    nav, h('div', { class: 'chrome-tools' }, nowTools, skinSel, scheme, speedButton(), sleepButton(), ambient, mini, full));
+    nav, h('div', { class: 'chrome-tools' }, nowTools, skinSel, scheme, ...tools), windowControls());
+  initFrame(header);
+  return header;
 }
 
 /** Background layers that skins show or hide with CSS: ghost type, sun, rings, side labels. */

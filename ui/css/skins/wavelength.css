@@ -19,7 +19,7 @@
 [data-skin="wavelength"] .slot[data-slot="stage"] > .panel[data-panel="hero"] { position: absolute; inset: -20px -30px -30px; z-index: 0; }
 [data-skin="wavelength"] .slot[data-slot="stage"] > .panel[data-panel="info"] { position: relative; color: #fff; pointer-events: none; }
 [data-skin="wavelength"] .i-title, [data-skin="wavelength"] .i-artist { mix-blend-mode: difference; }
-[data-skin="wavelength"] .i-title { font-weight: 800; font-size: clamp(3.4rem, 10.4vw, 11rem); line-height: .86; letter-spacing: -.055em; -webkit-line-clamp: 2; color: #fff; text-transform: none; }
+[data-skin="wavelength"] .i-title { font-weight: 800; font-size: clamp(3.4rem, 10.4vw, 11rem); line-height: .86; letter-spacing: -.055em; -webkit-line-clamp: 2; color: #fff; text-transform: none; padding-bottom: .2em; margin-bottom: -.12em; /* the descenders (g, y, p) are not cut off */ }
 [data-skin="wavelength"] .i-artist { font-size: clamp(1rem, 1.8vw, 1.7rem); font-weight: 600; letter-spacing: -.02em; margin-top: 6px; color: #fff; }
 [data-skin="wavelength"] .i-album, [data-skin="wavelength"] .i-pos { color: #fff; background: var(--wl-glass); backdrop-filter: blur(8px); justify-self: start; padding: 1px 9px; border-radius: 99px; font-size: .74rem; }
 [data-skin="wavelength"] .i-tech li { border-color: transparent; background: var(--wl-glass); backdrop-filter: blur(8px); color: #fff; }

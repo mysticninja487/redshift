@@ -1,6 +1,7 @@
 // Settings: every choice the person can make, grouped into tabs. Controls write straight to the
 // current skin's overrides (prefs.set), so each skin keeps its own colours, fonts and layout.
 
+import { frameCustom, setFrame } from '../winframe.js';
 import { api, pickFile, pickSave } from '../api.js';
 import { promptText } from '../ui/dialog.js';
 import { emit, on } from '../bus.js';
@@ -755,7 +756,7 @@ export function mountSettings(root) {
       group('Startup', startup()),
       group('Notifications', row('Song notifications', toggle({ label: 'Song notifications', value: state.settings?.notify_on_track ?? false, onChange: async (v) => { await act(api.setNotifyOnTrack(v)); await refreshSettings(); render(); } }),
         { hint: 'Shows a notification with the title and artist when a new song starts while Redshift is minimised, in the tray or behind another window.' })),
-      group('Window', tray()),
+      group('Window', frameRow(), tray()),
       group('Library',
         row('Playing a track from a list', segmented({ label: 'Playing a track from a list', options: [{ value: 'single', label: 'Just that track' }, { value: 'list', label: 'Continue through the list' }], value: getPrefs().library.playMode ?? 'single', onChange: (v) => setPref('library.playMode', v) }),
           { hint: 'What double-clicking a track or pressing its play button does. The right-click menu always offers both.' }),
@@ -806,6 +807,13 @@ export function mountSettings(root) {
       row('Continue where you left off', toggle({ label: 'Continue where you left off', value: on, onChange: async (v) => { await act(api.setRestoreSession(v)); await refreshSettings(); render(); } }),
         { hint: 'Opens with your last queue loaded and the song you were on paused at the place you stopped. Nothing plays until you press play.' }),
       row('Launch on startup', login, { hint: 'Automatically start Redshift when you sign in to Windows.' }));
+  }
+
+  /** Redshift's own title bar, or the one Windows draws. Saved on this computer; switching reloads the page. */
+  function frameRow() {
+    if (new URLSearchParams(location.search).has('mini')) return h('div');
+    return row('Windows title bar', toggle({ label: 'Use the Windows title bar', value: !frameCustom(), onChange: (v) => setFrame(!v) }),
+      { hint: 'Redshift draws its own title bar by default, with the window buttons in the top right corner. Turn this on to use the standard Windows one.' });
   }
 
   /** Minimise-to-tray options. They're saved by the app and also tell it to show or hide the tray icon. */

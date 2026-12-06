@@ -7,7 +7,9 @@
 [data-skin="hud"] .d-corner.bl { left: 18px; bottom: 96px; border-width: 0 0 var(--bw) var(--bw); } [data-skin="hud"] .d-corner.br { right: 18px; bottom: 96px; border-width: 0 var(--bw) var(--bw) 0; }
 [data-skin="hud"] .d-ticks { display: block; left: 50%; top: 58px; width: 46%; height: 8px; transform: translateX(-50%); opacity: .5; background: repeating-linear-gradient(90deg, var(--fg) 0 1px, transparent 1px 8px); }
 [data-skin="hud"] .d-title { display: block; right: 8px; top: 62px; font-size: clamp(90px, 14vw, 240px); font-weight: 700; text-transform: uppercase; letter-spacing: -.02em; color: var(--fg); opacity: .06; max-width: 70%; overflow: hidden; }
-[data-skin="hud"] .d-side { display: block; left: 24px; top: 40%; }
+/* in the left gutter between the window edge and the panels, centred both ways, reading upwards */
+[data-skin="hud"] .d-side { display: block; left: calc((var(--gap) + 6px) / 2); top: 50%; transform: translate(-50%, -50%) rotate(180deg); font-size: .6rem; letter-spacing: .26em; white-space: nowrap; }
+@media (max-width: 860px) { [data-skin="hud"] .d-corner.bl, [data-skin="hud"] .d-corner.br { display: none; } }
 [data-skin="hud"] .brand { text-transform: uppercase; letter-spacing: .2em; font-size: .95rem; }
 [data-skin="hud"] .nav-btn { text-transform: uppercase; letter-spacing: .16em; font-size: .78rem; border-radius: 0; clip-path: polygon(var(--cut) 0, 100% 0, calc(100% - var(--cut)) 100%, 0 100%); padding: 9px 18px; }
 [data-skin="hud"] .nav-btn[aria-current="true"] { background: var(--accent); color: var(--on-accent); }
