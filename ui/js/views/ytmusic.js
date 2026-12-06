@@ -29,6 +29,8 @@ const names = (refs) => (refs ?? []).map((r) => r.name).join(', ');
 
 export function mountYtmusic(root) {
   let tab = 'home', filter = '', text = '';
+  /** The Home chip that is on (its params), and the chips the plain Home page offered. */
+  let mood = '', homeChips = [];
   /** What the screen shows: a tab's own page, or pages opened from it (newest last). */
   let stack = [];
   let view = null; // { key, page, status, error, token }
@@ -46,23 +48,24 @@ export function mountYtmusic(root) {
 
   // ---- loading ----
 
-  const keyOf = (c) => (c.kind === 'search' ? `s|${text}|${filter}` : c.kind === 'tab' ? `t|${tab}` : `p|${c.id}|${c.params ?? ''}`);
+  const keyOf = (c) => (c.kind === 'search' ? `s|${text}|${filter}` : c.kind === 'tab' ? `t|${tab}|${tab === 'home' ? mood : ''}` : `p|${c.id}|${c.params ?? ''}`);
 
   async function fetchFor(c) {
     if (c.kind === 'search') return api.ytmusicSearch(text, filter || null);
-    if (c.kind === 'tab') return api.ytmusicPage(PAGE_ID[tab], null);
+    if (c.kind === 'tab') return api.ytmusicPage(PAGE_ID[tab], tab === 'home' && mood ? mood : null);
     return api.ytmusicPage(c.id, c.params ?? null);
   }
 
   async function load(force = false) {
     if (!ready()) { render(); return; }
     const c = current(), key = keyOf(c), mine = ++token;
-    if (!force && cache.has(key)) { view = { key, page: cache.get(key), status: 'done' }; render(); return; }
+    if (!force && cache.has(key)) { const page = cache.get(key); if (c.kind === 'tab' && tab === 'home' && !mood && page.chips?.length) homeChips = page.chips; view = { key, page, status: 'done' }; render(); return; }
     view = { key, page: null, status: 'loading' }; render();
     try {
       const page = await fetchFor(c);
       if (mine !== token) return;
       cache.set(key, page);
+      if (c.kind === 'tab' && tab === 'home' && !mood && page.chips?.length) homeChips = page.chips;
       if (cache.size > 30) cache.delete(cache.keys().next().value);
       view = { key, page, status: 'done' };
     } catch (e) {
@@ -312,6 +315,13 @@ export function mountYtmusic(root) {
       TABS.map(([id, label]) => h('button', { class: 'yt-tab', type: 'button', role: 'tab', 'aria-selected': String(!text && tab === id && !stack.length), onclick: () => { tab = id; text = ''; search.value = ''; stack = []; load(); } }, label)));
   }
 
+  /** The mood chips of Home. Choosing one loads Home for that mood; choosing it again goes back. */
+  function chips() {
+    if (tab !== 'home' || !homeChips.length) return null;
+    return h('div', { class: 'yt-chips', role: 'group', 'aria-label': 'Mood' },
+      homeChips.map((c) => h('button', { class: 'yt-chip', type: 'button', 'aria-pressed': String(mood === c.params), onclick: () => { mood = mood === c.params ? '' : c.params; load(); } }, c.title)));
+  }
+
   function filters() {
     return h('div', { class: 'yt-filters', role: 'group', 'aria-label': 'Search for' },
       FILTERS.map(([id, label]) => h('button', { class: 'yt-chip', type: 'button', 'aria-pressed': String(filter === id), onclick: () => { filter = id; load(); } }, label)));
@@ -367,7 +377,7 @@ export function mountYtmusic(root) {
     const keep = body.scrollTop;
     if (!ready()) { body.replaceChildren(gate()); return; }
     const c = current(), inTab = c.kind === 'tab';
-    const bar = [setupBanner(), c.kind === 'search' ? filters() : inTab || !stack.length ? tabs() : null];
+    const bar = [setupBanner(), c.kind === 'search' ? filters() : inTab || !stack.length ? tabs() : null, inTab ? chips() : null];
     let main;
     if (!view || view.status === 'loading') main = skeleton();
     else if (view.status === 'error') main = h('div', { class: 'rd-note is-error' }, h('p', null, `Could not reach YouTube Music: ${view.error}`), button('Try again', () => load(true)));

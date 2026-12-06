@@ -432,6 +432,9 @@ impl Net {
         }
         let mut body = json!({"browseId": id});
         if let Some(p) = params.filter(|p| !p.is_empty()) {
+            if p.len() > 300 || !p.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(Error::Network("not a YouTube Music page".into()));
+            }
             body["params"] = json!(p);
         }
         let reply = self.ytm_post("browse", body, "", &format!("YouTube Music: page {id}"))?;

@@ -185,7 +185,8 @@ const ytPlaylistCard = (i) => ({ kind: 'playlist', id: `VLPL${i}`, title: ['Chil
 const ytFindSong = (path) => { const id = path.replace(/^ytmusic:\/\//i, ''); const s = ytAllSongs.find((x) => x.id === id); if (!s) return null;
   const i = Number(id[3]); return { path, title: s.title, artist: s.artists[0].name, album: s.album.name, album_artist: s.artists[0].name, genre: '', year: s.year, track_no: null, disc_no: null, duration_secs: s.duration_secs, sample_rate: 48000, bit_depth: null, channels: 2, bitrate_kbps: 128, format: 'aac', size: 0, added: 0, modified: 0, _album: i }; };
 const ytGate = () => { if (!S.online.enabled || !S.online.ytmusic) throw new Error('You are offline. Turn on Go online in Settings.'); };
-const ytPage = (o) => ({ title: '', subtitle: '', description: '', thumb: '', artists: [], year: null, kind: '', stats: '', play_playlist_id: null, play_video_id: null, sections: [], continuation: null, ...o });
+const YT_CHIPS = ['Relax', 'Energize', 'Party', 'Workout', 'Focus', 'Sleep', 'Commute', 'Romance', 'Feel good', 'Sad'];
+const ytPage = (o) => ({ title: '', subtitle: '', description: '', thumb: '', artists: [], year: null, kind: '', stats: '', play_playlist_id: null, play_video_id: null, sections: [], continuation: null, chips: [], ...o });
 const ytSection = (title, items, extra = {}) => ({ title, items, more: null, continuation: null, ...extra });
 const YT_TOOLS = { ytdlp_version: '2026.10.28', deno_version: '2.1.4', folder: 'C:\\Users\\you\\AppData\\Roaming\\Redshift\\tools' };
 
@@ -450,7 +451,7 @@ const cmds = {
   sleep_status: () => sleepStatus(),
   listening_totals: ({ ranges }) => ranges.map(([a, b]) => { const rows = heardIn(a, b); return { secs: rows.reduce((n, x) => n + x.secs, 0), plays: rows.reduce((n, x) => n + x.plays, 0) }; }),
   listening_report: ({ from, to, tzOffsetMin }) => listeningReport(from, to, tzOffsetMin),
-  app_info: () => ({ version: '0.7.19', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
+  app_info: () => ({ version: '0.7.20', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
   open_data_folder: () => null,
   song_info: ({ path }) => {
     const t = tracks.find((x) => x.path === path); if (!t) throw new Error('That file isn\u2019t there any more');
@@ -539,7 +540,7 @@ const cmds = {
     if (!S.online.enabled) throw 'online features are turned off';
     NET_LOG.unshift({ time: Math.floor(Date.now() / 1000), purpose: 'Update check', host: 'api.github.com', url: 'https://api.github.com/repos/mysticninja487/redshift/releases/latest', status: 200, bytes: 1180, cached: false, error: null });
     await new Promise((r) => setTimeout(r, 300));
-    return globalThis.__mockUpdate ?? { current: '0.7.19', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
+    return globalThis.__mockUpdate ?? { current: '0.7.20', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
   },
   download_update: async ({ asset }) => { for (let i = 1; i <= 10; i++) { emit('update-progress', { done: asset.size * i / 10, total: asset.size }); await new Promise((r) => setTimeout(r, 120)); } return '/mock/updates/' + asset.name; },
   install_update: () => { globalThis.__mockInstalled = true; },
@@ -603,9 +604,10 @@ const cmds = {
     else add(filter[0].toUpperCase() + filter.slice(1), { albums, artists, playlists: lists }[filter] ?? []);
     return ytPage({ sections });
   },
-  ytmusic_page: ({ id }) => {
+  ytmusic_page: ({ id, params }) => {
     ytGate();
-    if (id === 'FEmusic_home') return ytPage({ sections: [ytSection('Quick picks', ytAllSongs.filter((_, k) => k % 5 === 0).slice(0, 12)), ytSection('Albums for you', [0, 1, 2, 3, 4, 5].map(ytAlbumCard)), ytSection('Mixed for you', [0, 1, 2, 3].map(ytPlaylistCard)), ytSection('Artists you may like', [0, 1, 2, 3, 4].map(ytArtistCard))] });
+    if (id === 'FEmusic_home' && params) { const k = Number(String(params).replace(/\D/g, '')) || 0; return ytPage({ chips: YT_CHIPS.map((t, n) => ({ title: t, params: `mood${n}`, selected: `mood${n}` === params })), sections: [ytSection(`${YT_CHIPS[k]} picks`, ytAllSongs.filter((_, j) => (j + k) % 4 === 0).slice(0, 10)), ytSection(`${YT_CHIPS[k]} playlists`, [0, 1, 2, 3].map(ytPlaylistCard))] }); }
+    if (id === 'FEmusic_home') return ytPage({ chips: YT_CHIPS.map((t, n) => ({ title: t, params: `mood${n}`, selected: false })), sections: [ytSection('Quick picks', ytAllSongs.filter((_, k) => k % 5 === 0).slice(0, 12)), ytSection('Albums for you', [0, 1, 2, 3, 4, 5].map(ytAlbumCard)), ytSection('Mixed for you', [0, 1, 2, 3].map(ytPlaylistCard)), ytSection('Artists you may like', [0, 1, 2, 3, 4].map(ytArtistCard))] });
     if (id === 'FEmusic_explore') return ytPage({ sections: [ytSection('', [], {}), ytSection('Moods & genres', ['Chill', 'Focus', 'Workout', 'Party', 'Sleep', 'Commute', 'Romance', 'Feel good'].map((t, k) => ({ kind: 'category', id: 'FEmusic_moods_and_genres_category', title: t, subtitle: '', artists: [], album: null, duration_secs: null, year: null, thumb: '', plays: null, playlist_id: null, params: `p${k}`, explicit: false }))), ytSection('New albums & singles', [5, 4, 3, 2].map(ytAlbumCard)), ytSection('Charts', [0, 1, 2].map(ytPlaylistCard))].filter((x) => x.items.length) });
     let m;
     if ((m = /^MPREb_(\d)$/.exec(id))) { const i = Number(m[1]); return ytPage({ kind: 'album', title: ALBUMS[i].title, subtitle: `Album • ${ALBUMS[i].year}`, thumb: ytThumb(i), artists: [{ name: ALBUMS[i].artist, id: `UCartist${i}` }], year: ALBUMS[i].year, stats: `${ytSongs(i).length} songs • 34 minutes`, play_playlist_id: `OLAK_${i}`, sections: [ytSection('', ytSongs(i))] }); }

@@ -60,6 +60,15 @@ pub struct YtMore {
     pub params: Option<String>,
 }
 
+/// One of the chips along the top of Home ("Relax", "Workout", ...): choosing it loads Home again with `params`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct YtChip {
+    pub title: String,
+    pub params: String,
+    /// YouTube's own word for whether this chip is the one chosen in the reply.
+    pub selected: bool,
+}
+
 /// An album, artist or playlist page: its heading and its lists.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct YtPage {
@@ -81,6 +90,8 @@ pub struct YtPage {
     pub sections: Vec<YtSection>,
     /// For the rest of a long list (a playlist).
     pub continuation: Option<String>,
+    /// The mood chips of Home (empty on every other page).
+    pub chips: Vec<YtChip>,
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -618,10 +629,28 @@ fn header_of(reply: &Value) -> Option<&Value> {
     None
 }
 
+/// The chips of a Home reply (`chipCloudRenderer`), each with the `params` that selects it. A chip without
+/// a label or params is left out; so are repeats.
+pub fn parse_chips(reply: &Value) -> Vec<YtChip> {
+    let Some(cloud) = find_key(reply, "chipCloudRenderer", 14) else { return Vec::new() };
+    let mut out: Vec<YtChip> = Vec::new();
+    for chip in cloud.get("chips").and_then(Value::as_array).into_iter().flatten() {
+        let Some(c) = chip.get("chipCloudChipRenderer") else { continue };
+        let title = ["text", "title"].iter().map(|k| c.get(*k).map(text_of).unwrap_or_default()).find(|t| !t.trim().is_empty()).unwrap_or_default();
+        // The chip's own endpoint, not the "deselect" one that a chosen chip also carries.
+        let params = c.get("navigationEndpoint").and_then(|e| find_key(e, "params", 6)).and_then(Value::as_str).unwrap_or_default().to_string();
+        let ok = !title.trim().is_empty() && !params.is_empty() && params.len() <= 300 && params.bytes().all(|b| b.is_ascii_graphic());
+        if ok && !out.iter().any(|x| x.params == params) {
+            out.push(YtChip { title: title.trim().to_string(), params, selected: c.get("isSelected").and_then(Value::as_bool).unwrap_or(false) });
+        }
+    }
+    out
+}
+
 /// A whole page: its heading (if it has one) and every list on it.
 pub fn parse_page(reply: &Value) -> YtPage {
     let (sections, continuation) = parse_sections(reply);
-    let mut page = YtPage { sections, continuation, ..Default::default() };
+    let mut page = YtPage { sections, continuation, chips: parse_chips(reply), ..Default::default() };
     if let Some(h) = header_of(reply) {
         page.title = text_at(h, "title");
         page.thumb = best_thumb(h);
@@ -836,5 +865,21 @@ mod tests {
         assert_eq!(lyrics_browse_id(&reply).as_deref(), Some("MPLYt_abc"));
         let lyr = json!({"contents": {"sectionListRenderer": {"contents": [{"musicDescriptionShelfRenderer": {"description": {"runs": [run("Line one\nLine two")]}}}]}}});
         assert_eq!(parse_lyrics(&lyr).as_deref(), Some("Line one\nLine two"));
+    }
+
+    #[test]
+    fn the_chips_of_home_are_read_with_their_params() {
+        let chip = |t: &str, p: &str, sel: bool| json!({"chipCloudChipRenderer": {"style": {"styleType": "STYLE_DEFAULT"}, "text": {"runs": [{"text": t}]}, "isSelected": sel,
+            "navigationEndpoint": {"browseEndpoint": {"browseId": "FEmusic_home", "params": p}},
+            "onDeselectedCommand": {"browseEndpoint": {"browseId": "FEmusic_home"}}}});
+        let reply = json!({"contents": {"singleColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {
+            "header": {"chipCloudRenderer": {"chips": [chip("Relax", "ggMPOg1uX1JlbGF4", false), chip("Workout", "ggMPOg1uX1dvcmtvdXQ%3D", true), chip("Relax", "ggMPOg1uX1JlbGF4", false), chip("", "x", false), json!({"other": 1})]}},
+            "contents": []}}}}]}}});
+        let chips = parse_chips(&reply);
+        assert_eq!(chips.len(), 2, "{chips:?}");
+        assert_eq!((chips[0].title.as_str(), chips[0].params.as_str(), chips[0].selected), ("Relax", "ggMPOg1uX1JlbGF4", false));
+        assert_eq!((chips[1].title.as_str(), chips[1].selected), ("Workout", true));
+        assert_eq!(parse_page(&reply).chips.len(), 2);
+        assert!(parse_chips(&json!({"contents": {}})).is_empty());
     }
 }
