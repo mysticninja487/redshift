@@ -15,7 +15,7 @@
   --type-scale: 1; --tracking: 0em; --density: 1; --bw: 1px; --shadow-k: 1; --glass: 0; --grain: 0; --glow: .5;
   --radius: 4px;
   --r-panel: min(var(--radius), 28px); --r-ctl: min(var(--radius), 12px); --r-btn: min(var(--radius), 999px);
-  --gap: calc(18px * var(--density)); --pad: calc(16px * var(--density));
+  --gap: calc(18px * var(--density)); --pad: calc(16px * var(--density)); --edge: calc(var(--pad) + 6px); /* the gap between the window edge and the page: skins with side lettering make it wider */
   --size-left: 320px; --size-right: 340px; --size-top: 0px; --size-bottom: 0px;
   --ease: cubic-bezier(.2, .7, .2, 1);
   --chrome-h: 52px;
@@ -39,8 +39,10 @@ img { display: block; }
 ::selection { background: var(--accent); color: var(--on-accent); }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
-* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--fg) 25%, transparent) transparent; }
+/* Scrollbars are drawn here, not by Windows: setting scrollbar-width / scrollbar-color would switch these rules off and bring back the system bar with its little arrow buttons. */
 ::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
 ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg) 22%, transparent); border-radius: 9px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--fg) 40%, transparent); background-clip: padding-box; border: 2px solid transparent; }
 
@@ -57,7 +59,7 @@ img { display: block; }
 .view { position: absolute; inset: 0; min-height: 0; min-width: 0; }
 
 /* ---------- chrome ---------- */
-.chrome { grid-row: 1; min-width: 0; display: flex; align-items: center; gap: 18px; padding: 0 calc(var(--pad) + 6px); z-index: 5; }
+.chrome { grid-row: 1; min-width: 0; display: flex; align-items: center; gap: 18px; padding: 0 var(--edge); z-index: 5; }
 .brand { display: flex; align-items: center; gap: 10px; font-family: var(--font-display); font-weight: 700; letter-spacing: .02em; font-size: 1.1rem; margin-right: auto; }
 .brand-mark { width: 28px; height: 28px; flex: none; /* the logo's shape (dot and thinning rings, assets/brand/redshift-logo.svg) in the accent, so it follows the skin and the cover; rings are drawn thicker than the artwork so they stay clean at this size */
   background: var(--accent); -webkit-mask: var(--logo-mask) center / contain no-repeat; mask: var(--logo-mask) center / contain no-repeat; }
@@ -74,7 +76,7 @@ img { display: block; }
 /* ---------- Redshift's own title bar (html[data-frame="custom"]) ---------- */
 html[data-frame="custom"] .chrome { user-select: none; -webkit-user-select: none; }
 :root[data-frame="custom"]:not([data-skin="classic"]) .chrome { grid-template-columns: auto auto minmax(0, 1fr) auto; }
-.win-ctl { display: flex; align-self: stretch; margin-left: 4px; margin-right: calc(-1 * (var(--pad) + 6px)); }
+.win-ctl { display: flex; align-self: stretch; margin-left: 4px; margin-right: calc(-1 * var(--edge)); }
 .wc { width: 46px; border: 0; padding: 0; border-radius: 0; background: transparent; color: var(--fg2); display: grid; place-items: center; transition: background .12s, color .12s; }
 .wc:hover { background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--fg); }
 .wc:active { background: color-mix(in srgb, var(--fg) 18%, transparent); }
@@ -96,7 +98,7 @@ html[data-maximized="true"] .win-grips, html[data-fullscreen="true"] .win-grips,
 
 /* ---------- slot grid (the Now playing page) ---------- */
 .stage-grid {
-  display: grid; gap: var(--gap); padding: 0 calc(var(--pad) + 6px) calc(var(--pad) + 4px);
+  display: grid; gap: var(--gap); padding: 0 var(--edge) calc(var(--pad) + 4px);
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas: "top top top" "left stage right" "bottom bottom bottom";
@@ -162,7 +164,7 @@ html[data-maximized="true"] .win-grips, html[data-fullscreen="true"] .win-grips,
    (the icons stay), then the skin menu shrinks, then the brand keeps only its mark. */
 @media (max-width: 1240px) { :root:not([data-skin="paper"]):not([data-skin="noir"]) .nav-btn span { display: none; } :root:not([data-skin="paper"]):not([data-skin="noir"]) .nav-btn { padding: 8px 10px; } }
 @media (max-width: 1000px) { .skin-select { max-width: 128px; } .chrome { gap: 10px; } .chrome-tools { gap: 2px; } }
-@media (max-width: 1000px) { :root[data-skin="paper"] .nav-btn, :root[data-skin="noir"] .nav-btn { padding: 8px 7px; letter-spacing: .08em; } }
+@media (max-width: 1100px) { :root[data-skin="paper"] .nav-btn, :root[data-skin="noir"] .nav-btn { padding: 8px 6px; letter-spacing: .06em; } :root[data-skin="paper"] .chrome, :root[data-skin="noir"] .chrome { column-gap: 16px; } }
 @media (max-width: 940px) { .skin-select { display: none; } }
 @media (max-width: 860px) { .brand > span:not(.brand-mark) { display: none; }
   /* skins that show only words for the links show only the icons instead, like the rest */
@@ -183,6 +185,7 @@ html[data-maximized="true"] .win-grips, html[data-fullscreen="true"] .win-grips,
   .slot[data-slot="bottom"] > .panel[data-panel="seek"] { order: -1; width: 100%; min-height: 52px; }
   .slot[data-slot="bottom"] .transport { flex-wrap: wrap; justify-content: center; gap: 8px 14px; }
   .d-side { display: none !important; }
+  :root:root[data-skin] { --edge: calc(var(--pad) + 6px); } /* no side lettering here, so no wide gutter */
   .nav-btn span { display: none; }
 }
 
@@ -191,7 +194,8 @@ html[data-maximized="true"] .win-grips, html[data-fullscreen="true"] .win-grips,
 
 /* A column or strip with more in it than the window can show scrolls, instead of letting panels run off the edge.
    layout.js sets data-crowded; panels give way first (see the floors in panels.css). */
-.slot[data-crowded="true"] { overflow-y: auto; scrollbar-width: thin; }
+.slot[data-crowded="true"] { overflow-y: auto; scrollbar-width: none; }
+.slot[data-crowded="true"]::-webkit-scrollbar { display: none; }
 
 /* Reduce effects: no blur behind panels, no blend modes, no grain. They are redrawn every frame under a moving visualiser. */
 :root[data-fx="lite"] *, :root[data-fx="lite"] *::before, :root[data-fx="lite"] *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; mix-blend-mode: normal !important; }
@@ -209,6 +213,7 @@ html[data-asleep="true"] *, html[data-asleep="true"] *::before, html[data-asleep
 [data-frame="custom"][data-skin="classic"] #app { grid-template-rows: 32px minmax(0, 1fr); }
 [data-frame="custom"][data-skin="classic"] .chrome { grid-row: 1 / span 2; }
 [data-frame="custom"][data-skin="classic"] .views { grid-row: 2; }
-[data-frame="custom"][data-skin="classic"] .win-strip { display: block; position: fixed; top: 0; left: var(--side-w); right: 0; height: 32px; z-index: 4; }
+/* the strip lives on <body>, outside #app's stacking context, so it would sit over the buttons: it stops where they start */
+[data-frame="custom"][data-skin="classic"] .win-strip { display: block; position: fixed; top: 0; left: var(--side-w); right: calc(3 * 44px); height: 32px; z-index: 4; }
 [data-frame="custom"][data-skin="classic"] .win-ctl { position: fixed; top: 0; right: 0; height: 32px; margin: 0; z-index: 60; }
 [data-frame="custom"][data-skin="classic"] .wc { width: 44px; }

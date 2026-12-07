@@ -116,7 +116,7 @@ function buildChrome() {
 /** Background layers that skins show or hide with CSS: ghost type, sun, rings, side labels. */
 function buildDecor() {
   const title = h('span', { class: 'd-title' }), artist = h('span', { class: 'd-artist' });
-  const side = h('span', { class: 'd-side' }, 'REDSHIFT · LOCAL PLAYER');
+  const side = h('span', { class: 'd-side' }, 'REDSHIFT · MUSIC PLAYER');
   const el = h('div', { class: 'decor', 'aria-hidden': 'true' },
     h('i', { class: 'd-split' }), h('i', { class: 'd-sun' }), h('i', { class: 'd-ring' }), h('i', { class: 'd-ring d-ring2' }), h('i', { class: 'd-record' }),
     h('i', { class: 'd-ticks' }), title, artist, side, h('i', { class: 'd-corner tl' }), h('i', { class: 'd-corner tr' }), h('i', { class: 'd-corner bl' }), h('i', { class: 'd-corner br' }));

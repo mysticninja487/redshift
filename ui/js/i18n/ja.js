@@ -557,7 +557,7 @@ export default {
   "Click a shortcut, then press the keys you want. Escape cancels.": "ショートカットをクリックして、割り当てたいキーを押してください。Escape でキャンセル。",
   "A short guide to what Redshift can do, and every keyboard shortcut. F1 opens it from anywhere.": "Redshift でできることの短いガイドと、すべてのキーボードショートカット。F1 でどこからでも開けます。",
   "Lyrics: on": "歌詞: オン",
-  "A local music player. No account, no streaming, no tracking: it plays the files you point it at.": "ローカル音楽プレーヤー。アカウントもストリーミングも追跡もなし。指定したファイルを再生します。",
+  "A music player for your own files first. Online sources are optional extras, and nothing about you is tracked.": "まず自分のファイルのための音楽プレーヤー。オンラインの音源は任意で、あなたに関する情報は一切追跡しません。",
   "Library, playlists, play counts, history and settings. Nothing in your music folders is ever changed.": "ライブラリ、プレイリスト、再生回数、履歴、設定。音楽フォルダの中身は一切変更されません。",
   "{a} · {b} · {c}": "{a} · {b} · {c}",
   "{a} · {b}": "{a} · {b}",

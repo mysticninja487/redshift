@@ -557,7 +557,7 @@ export default {
   "Click a shortcut, then press the keys you want. Escape cancels.": "একটি শর্টকাটে ক্লিক করে পছন্দের কী চাপুন। Escape বাতিল করে।",
   "A short guide to what Redshift can do, and every keyboard shortcut. F1 opens it from anywhere.": "Redshift কী করতে পারে তার সংক্ষিপ্ত নির্দেশিকা, আর সব কিবোর্ড শর্টকাট। যেকোনো জায়গা থেকে F1 চেপে খুলুন।",
   "Lyrics: on": "গানের কথা: চালু",
-  "A local music player. No account, no streaming, no tracking: it plays the files you point it at.": "একটি স্থানীয় মিউজিক প্লেয়ার। অ্যাকাউন্ট নেই, স্ট্রিমিং নেই, ট্র্যাকিং নেই: আপনি যে ফাইল দেখান সেগুলোই বাজায়।",
+  "A music player for your own files first. Online sources are optional extras, and nothing about you is tracked.": "প্রথমে আপনার নিজের ফাইলের জন্য একটি মিউজিক প্লেয়ার। অনলাইন সোর্স ঐচ্ছিক, এবং আপনার সম্পর্কে কিছুই ট্র্যাক করা হয় না।",
   "Library, playlists, play counts, history and settings. Nothing in your music folders is ever changed.": "লাইব্রেরি, প্লেলিস্ট, বাজানোর সংখ্যা, ইতিহাস ও সেটিংস। আপনার সংগীত ফোল্ডারের কিছুই কখনও বদলানো হয় না।",
   "{a} · {b} · {c}": "{a} · {b} · {c}",
   "{a} · {b}": "{a} · {b}",

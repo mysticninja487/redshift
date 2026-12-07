@@ -1,7 +1,7 @@
 /* Noir Studio: a record sleeve in the dark. Hairlines, a serif title, red circle, the whole
    song drawn as fine vertical lines around a fixed playhead. */
-:root[data-skin="noir"] { --chrome-h: 60px; --gap: calc(22px * var(--density)); }
-[data-skin="noir"] .chrome { border-bottom: var(--bw) solid var(--line); margin: 0 calc(var(--pad) + 6px); padding: 0; }
+:root[data-skin="noir"] { --chrome-h: 60px; --gap: calc(22px * var(--density)); --edge: 38px; }
+[data-skin="noir"] .chrome { border-bottom: var(--bw) solid var(--line); margin: 0 var(--edge); padding: 0; }
 [data-skin="noir"] .brand { font-family: var(--font-display); font-style: italic; font-weight: 500; font-size: 1.5rem; letter-spacing: 0; }
 [data-skin="noir"] .nav-btn { font-family: var(--font-body); text-transform: uppercase; letter-spacing: .2em; font-size: .72rem; border-radius: 0; padding: 10px 14px; }
 [data-skin="noir"] .nav-btn svg { display: none; }
@@ -9,7 +9,7 @@
 [data-skin="noir"] .d-ring { display: block; left: 50%; top: 47%; width: min(66vh, 58vw); aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 50%; border: var(--bw) solid var(--accent); opacity: .85; }
 [data-skin="noir"] .d-ring2 { width: min(88vh, 80vw); opacity: .18; }
 [data-skin="noir"] .d-ticks { display: block; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(25% - 1px), color-mix(in srgb, var(--fg) 7%, transparent) calc(25% - 1px) 25%); }
-[data-skin="noir"] .d-side { display: block; right: 14px; top: 84px; }
+[data-skin="noir"] .d-side { display: block; right: calc(var(--edge) / 2); transform: translateX(50%); top: 84px; }
 
 [data-skin="noir"] .slot[data-slot="stage"] { justify-content: stretch; }
 [data-skin="noir"] .hero { margin: 0 -4px; }

@@ -64,7 +64,7 @@ export function aboutBlock() {
   api.appInfo().then((i) => {
     box.replaceChildren(
       h('p', { class: 'hp-name' }, h('b', null, 'Redshift'), h('span', null, `version ${i.version}`)),
-      h('p', { class: 'hint' }, 'A local music player. No account, no streaming, no tracking: it plays the files you point it at.'),
+      h('p', { class: 'hint' }, 'A music player for your own files first. Online sources are optional extras, and nothing about you is tracked.'),
       h('dl', { class: 'hp-list' },
         h('dt', null, 'Your data'), h('dd', null, h('span', { class: 'si-path' }, i.data_dir), h('span', { class: 'hp-hint' }, 'Library, playlists, play counts, history and settings. Nothing in your music folders is ever changed.')),
         h('dt', null, 'Problems'), h('dd', null, h('span', { class: 'si-path' }, ISSUES))),

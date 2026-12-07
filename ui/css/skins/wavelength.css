@@ -2,7 +2,7 @@
 :root[data-fx="lite"][data-skin="wavelength"] { --wl-glass: rgba(8, 10, 14, .8); }
 /* Wavelength: giant grotesk type multiplied over a blurred waveform, on a background that
    sweeps light -> dark -> the cover's colour. */
-:root[data-skin="wavelength"] { --chrome-h: 56px; --gap: calc(14px * var(--density)); }
+:root[data-skin="wavelength"] { --chrome-h: 56px; --gap: calc(14px * var(--density)); --edge: 38px; }
 [data-skin="wavelength"] .bg { background: linear-gradient(104deg, var(--g1) 0%, var(--g2) 30%, var(--g3) 66%, color-mix(in srgb, var(--art1) 50%, var(--g4)) 100%); }
 :root[data-skin="wavelength"][data-view="library"] .bg, :root[data-skin="wavelength"][data-view="settings"] .bg { background: var(--bg); }
 [data-skin="wavelength"] .chrome { color: #fff; --fg: #fff; --fg2: #ddd; }
@@ -11,6 +11,7 @@
 [data-skin="wavelength"] .i-year { color: #fff; }
 [data-skin="wavelength"] .brand { font-weight: 800; letter-spacing: -.03em; }
 [data-skin="wavelength"] .nav-btn, [data-skin="wavelength"] .icon-btn { color: #fff; }
+[data-skin="wavelength"] .nav-btn { border-radius: 99px; } /* the highlight follows the pill it sits in */
 [data-skin="wavelength"] .nav-btn[aria-current="true"] { background: #fff; color: #0a0b0e; }
 [data-skin="wavelength"] .chrome .select { background-color: var(--wl-glass); color: #fff; border-color: transparent; backdrop-filter: blur(10px); }
 [data-skin="wavelength"] .chrome .icon-btn { background: var(--wl-glass); border-radius: 50%; }
@@ -19,7 +20,7 @@
 [data-skin="wavelength"] .slot[data-slot="stage"] > .panel[data-panel="hero"] { position: absolute; inset: -20px -30px -30px; z-index: 0; }
 [data-skin="wavelength"] .slot[data-slot="stage"] > .panel[data-panel="info"] { position: relative; color: #fff; pointer-events: none; }
 [data-skin="wavelength"] .i-title, [data-skin="wavelength"] .i-artist { mix-blend-mode: difference; }
-[data-skin="wavelength"] .i-title { font-weight: 800; font-size: clamp(3.4rem, 10.4vw, 11rem); line-height: .86; letter-spacing: -.055em; -webkit-line-clamp: 2; color: #fff; text-transform: none; padding-bottom: .2em; margin-bottom: -.12em; /* the descenders (g, y, p) are not cut off */ }
+[data-skin="wavelength"] .i-title { font-weight: 800; font-size: clamp(3.4rem, 10.4vw, 11rem); line-height: 1.06; letter-spacing: -.055em; -webkit-line-clamp: 2; color: #fff; text-transform: none; padding-bottom: .07em; margin-bottom: -.07em; /* room for the descenders (g, y, p), but less than the gap above a letter, so the top of a third line the clamp has hidden never shows */ }
 [data-skin="wavelength"] .i-artist { font-size: clamp(1rem, 1.8vw, 1.7rem); font-weight: 600; letter-spacing: -.02em; margin-top: 6px; color: #fff; }
 [data-skin="wavelength"] .i-album, [data-skin="wavelength"] .i-pos { color: #fff; background: var(--wl-glass); backdrop-filter: blur(8px); justify-self: start; padding: 1px 9px; border-radius: 99px; font-size: .74rem; }
 [data-skin="wavelength"] .i-tech li { border-color: transparent; background: var(--wl-glass); backdrop-filter: blur(8px); color: #fff; }
@@ -40,7 +41,7 @@
 [data-skin="wavelength"] .panel[data-panel="lyrics"] .lyrics .ly-badge { color: #fff; background: var(--wl-glass); backdrop-filter: blur(8px); padding: 2px 10px; border-radius: 99px; right: 6px; top: 4px; }
 [data-skin="wavelength"] .panel[data-panel="lyrics"] .lyrics .ly-empty { inset: 0; margin: auto 0; height: max-content; max-height: 100%; color: #fff; background: var(--wl-glass); backdrop-filter: blur(14px); border-radius: 28px; }
 [data-skin="wavelength"] .panel[data-panel="lyrics"] .lyrics .ly-empty-title { font-weight: 800; letter-spacing: -.03em; font-size: 1.25rem; color: #fff; } [data-skin="wavelength"] .panel[data-panel="lyrics"] .lyrics .ly-empty-hint { color: #d6d9e0; }
-[data-skin="wavelength"] .d-side { display: block; right: 14px; top: 80px; mix-blend-mode: difference; color: #fff; }
+[data-skin="wavelength"] .d-side { display: block; right: calc(var(--edge) / 2); transform: translateX(50%); top: 80px; mix-blend-mode: difference; color: #fff; }
 /* With a column beside the stage the waveform fades out under it instead of ending on a hard edge. */
 [data-skin="wavelength"] .stage-grid:has(> .slot[data-slot="left"]:not([data-empty="true"])) .slot[data-slot="stage"] > .panel[data-panel="hero"] { -webkit-mask-image: linear-gradient(90deg, transparent, #000 16%); mask-image: linear-gradient(90deg, transparent, #000 16%); }
 [data-skin="wavelength"] .stage-grid:has(> .slot[data-slot="right"]:not([data-empty="true"])) .slot[data-slot="stage"] > .panel[data-panel="hero"] { -webkit-mask-image: linear-gradient(270deg, transparent, #000 16%); mask-image: linear-gradient(270deg, transparent, #000 16%); }

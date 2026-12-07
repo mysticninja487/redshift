@@ -232,6 +232,8 @@ enum Msg {
     Next,
     Previous,
     Pause,
+    /// Pause if playing, otherwise play: decided here, in order with every other message, not from a status read that may be stale.
+    TogglePause,
     Resume,
     Stop,
     Seek(f64),
@@ -313,6 +315,7 @@ impl Player {
             infos: HashMap::new(),
             next_load_id: 1,
             current_load: None,
+            started: None,
             next_load: None,
             failed_next: None,
             last_device_recovery: None,
@@ -387,10 +390,7 @@ impl Player {
         self.send(Msg::Resume);
     }
     pub fn toggle_pause(&self) {
-        match self.status() {
-            Status::Playing => self.pause(),
-            _ => self.resume(),
-        }
+        self.send(Msg::TogglePause);
     }
     pub fn stop(&self) {
         self.send(Msg::Stop);
@@ -646,6 +646,9 @@ struct Core {
     next_load_id: u64,
     /// Load id of what the mixer is playing.
     current_load: Option<u64>,
+    /// When the song now playing was last (re)started, and where in it: the position the audio thread reports can still be
+    /// the old song's for a moment, and Previous must not read it as "this song has played for a while".
+    started: Option<(Instant, f64)>,
     /// The preloaded follow-up, as (load id, entry).
     next_load: Option<(u64, EntryId)>,
     /// An entry that failed to preload, so we don't retry it on every event.
@@ -687,6 +690,15 @@ impl Core {
 
     fn is_playing(&self) -> bool {
         self.shared.playing()
+    }
+
+    fn resume_now(&mut self) {
+        if self.shared.current_id() == 0 && self.queue.current().is_some() {
+            // Stopped (the queue ended, or was never started): play the current entry.
+            self.start_current(0.0, 0, true, true, true);
+        } else {
+            self.send(Command::Play);
+        }
     }
 
     // ---- loading ----
@@ -761,6 +773,7 @@ impl Core {
                 Ok(track) => {
                     let id = track.id;
                     self.current_load = Some(id);
+                    self.started = Some((Instant::now(), start_secs));
                     self.failed_next = None;
                     self.send(Command::Start { track, fade_frames });
                     // The mixer keeps a preloaded follow-up across a Start, but load ids only ever go
@@ -951,7 +964,12 @@ impl Core {
                 }
             }
             Msg::Previous => {
-                let pos = self.shared.position_frames() as f64 / self.rate() as f64;
+                let mut pos = self.shared.position_frames() as f64 / self.rate() as f64;
+                // Right after a (re)start the reported position can still belong to the song before it, so a second press of
+                // Previous would only restart this song again. The song cannot be further in than the time since it started.
+                if let Some((at, from)) = self.started {
+                    pos = pos.min(from + at.elapsed().as_secs_f64());
+                }
                 let at_very_start = self.queue.current_index() == Some(0) && self.queue.repeat() != RepeatMode::All;
                 if pos > RESTART_THRESHOLD_SECS || at_very_start {
                     self.start_current(0.0, 10, self.is_playing(), true, true);
@@ -960,12 +978,12 @@ impl Core {
                 }
             }
             Msg::Pause => self.send(Command::Pause),
-            Msg::Resume => {
-                if self.shared.current_id() == 0 && self.queue.current().is_some() {
-                    // Stopped (the queue ended, or was never started): play the current entry.
-                    self.start_current(0.0, 0, true, true, true);
+            Msg::Resume => self.resume_now(),
+            Msg::TogglePause => {
+                if self.is_playing() {
+                    self.send(Command::Pause);
                 } else {
-                    self.send(Command::Play);
+                    self.resume_now();
                 }
             }
             Msg::Stop => self.halt(),

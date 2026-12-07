@@ -1,5 +1,5 @@
 /* Library and Settings pages. */
-.view:not(#now) { display: flex; flex-direction: column; padding: 4px calc(var(--pad) + 6px) var(--pad); gap: var(--gap); }
+.view:not(#now) { display: flex; flex-direction: column; padding: 4px var(--edge) var(--pad); gap: var(--gap); }
 .v-head { display: flex; align-items: center; gap: 14px; flex: none; flex-wrap: wrap; }
 .v-title { font-family: var(--font-display); font-size: 1.6rem; font-weight: 700; letter-spacing: -.01em; }
 .v-back { margin-left: -8px; }

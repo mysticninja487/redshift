@@ -557,7 +557,7 @@ export default {
   "Click a shortcut, then press the keys you want. Escape cancels.": "点击一个快捷键,然后按下你想要的按键。按 Escape 取消。",
   "A short guide to what Redshift can do, and every keyboard shortcut. F1 opens it from anywhere.": "Redshift 功能简介及所有键盘快捷键。随时按 F1 打开。",
   "Lyrics: on": "歌词:已开启",
-  "A local music player. No account, no streaming, no tracking: it plays the files you point it at.": "本地音乐播放器。无需账号、无流媒体、无跟踪,只播放你指定的文件。",
+  "A music player for your own files first. Online sources are optional extras, and nothing about you is tracked.": "首先为你自己的文件打造的音乐播放器。在线音源只是可选项,不会跟踪你的任何信息。",
   "Library, playlists, play counts, history and settings. Nothing in your music folders is ever changed.": "音乐库、播放列表、播放次数、历史记录和设置。你的音乐文件夹中的内容绝不会被更改。",
   "{a} · {b} · {c}": "{a} · {b} · {c}",
   "{a} · {b}": "{a} · {b}",

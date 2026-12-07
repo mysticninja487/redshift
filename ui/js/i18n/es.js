@@ -557,7 +557,7 @@ export default {
   "Click a shortcut, then press the keys you want. Escape cancels.": "Haz clic en un atajo y pulsa las teclas que quieras. Escape cancela.",
   "A short guide to what Redshift can do, and every keyboard shortcut. F1 opens it from anywhere.": "Una guía breve de lo que puede hacer Redshift y todos los atajos de teclado. F1 la abre desde cualquier sitio.",
   "Lyrics: on": "Letras: activadas",
-  "A local music player. No account, no streaming, no tracking: it plays the files you point it at.": "Un reproductor de música local. Sin cuenta, sin streaming, sin rastreo: reproduce los archivos que le indiques.",
+  "A music player for your own files first. Online sources are optional extras, and nothing about you is tracked.": "Un reproductor de música pensado primero para tus propios archivos. Las fuentes en línea son opcionales y no se rastrea nada sobre ti.",
   "Library, playlists, play counts, history and settings. Nothing in your music folders is ever changed.": "Biblioteca, listas, reproducciones, historial y ajustes. Nada de tus carpetas de música se modifica nunca.",
   "{a} · {b} · {c}": "{a} · {b} · {c}",
   "{a} · {b}": "{a} · {b}",

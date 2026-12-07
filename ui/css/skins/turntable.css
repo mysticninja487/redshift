@@ -2,7 +2,8 @@
    paper, so it re-points its text and line colours at the skin's `ink`. */
 :root[data-skin="turntable"] { --chrome-h: 58px; --gap: calc(20px * var(--density)); }
 [data-skin="turntable"] .bg { background: radial-gradient(120% 90% at 30% 40%, var(--bg2), var(--bg) 70%); }
-[data-skin="turntable"] .d-split { display: block; inset: 0; background: var(--paper);
+/* the paper starts under the top bar, so the bar and everything in it stay on the charcoal */
+[data-skin="turntable"] .d-split { display: block; inset: var(--chrome-h) 0 0 0; background: var(--paper);
   clip-path: polygon(calc(100% - var(--size-right) - 150px) 0, 100% 0, 100% 100%, calc(100% - var(--size-right) - 270px) 100%);
   box-shadow: -30px 0 60px rgba(0, 0, 0, .3); }
 [data-skin="turntable"][data-flip="on"] .d-split { transform: scaleX(-1); }
@@ -12,9 +13,6 @@
 [data-skin="turntable"] .chrome { color: var(--fg); }
 [data-skin="turntable"] .brand-name { text-transform: uppercase; letter-spacing: .22em; font-size: .85rem; }
 [data-skin="turntable"] .nav-btn[aria-current="true"] { background: transparent; box-shadow: inset 0 -2px 0 var(--accent); border-radius: 0; }
-:root[data-skin="turntable"][data-view="now"] .chrome-tools { color: var(--ink); background: var(--paper); border-radius: 999px; padding: 3px 10px; }
-:root[data-skin="turntable"][data-view="now"] .chrome-tools .icon-btn { color: color-mix(in srgb, var(--ink) 75%, transparent); }
-:root[data-skin="turntable"][data-view="now"] .chrome-tools .select { background-color: color-mix(in srgb, var(--ink) 8%, transparent); border-color: color-mix(in srgb, var(--ink) 25%, transparent); color: var(--ink); }
 :root[data-skin="turntable"]:not([data-view="now"]) .d-split { display: none; }
 
 /* the right column lives on the paper */
@@ -36,7 +34,7 @@
 [data-skin="turntable"] .q-title { color: var(--fg); }
 [data-skin="turntable"] .tt-frame { width: min(90cqw, 94cqh); }
 [data-skin="turntable"] .tt-platter { box-shadow: 0 0 0 1.2% color-mix(in srgb, var(--fg) 10%, transparent), 0 30px 60px rgba(0, 0, 0, .55); }
-[data-skin="turntable"] .t-play { border-radius: 50%; }
+[data-skin="turntable"] .t-play { border-radius: 50%; box-shadow: none; } /* the glow was cut off in a straight line by the row it sits in */
 [data-skin="turntable"] .slot[data-slot="bottom"] { padding-top: 4px; }
 
 /* the bottom row: progress on the charcoal, controls on the paper */
@@ -47,12 +45,4 @@
 /* stacked layout: the text runs across the whole width, so the whole page stays on the dark side */
 @media (max-width: 860px) {
   [data-skin="turntable"] .d-split { display: none; }
-  :root[data-skin="turntable"][data-view="now"] .chrome-tools { color: inherit; background: none; border-radius: 0; padding: 0; }
-  :root[data-skin="turntable"][data-view="now"] .chrome-tools .icon-btn { color: var(--fg2); }
-  :root[data-skin="turntable"][data-view="now"] .chrome-tools .select { background-color: revert-layer; border-color: revert-layer; color: inherit; }
-}
-/* the window buttons sit on the paper side of the split on the Now playing page */
-:root[data-skin="turntable"][data-view="now"] .win-ctl { color: var(--ink); }
-:root[data-skin="turntable"][data-view="now"] .win-ctl .wc { color: inherit; }
-:root[data-skin="turntable"][data-view="now"] .win-ctl .wc:hover:not(.wc-close) { background: color-mix(in srgb, var(--ink) 12%, transparent); }
-@media (max-width: 860px) { :root[data-skin="turntable"][data-view="now"] .win-ctl { color: var(--fg2); } }
+      }

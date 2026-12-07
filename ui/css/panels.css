@@ -94,9 +94,11 @@
 .ly-line.active .ly-w { color: color-mix(in srgb, var(--fg) 45%, transparent); }
 .ly-line.active .ly-w.done { color: var(--fg); }
 .ly-badge { position: absolute; top: 10px; right: 12px; z-index: 2; font-family: var(--font-mono); font-size: .62rem; letter-spacing: .12em; text-transform: uppercase; color: var(--fg3); }
-.ly-empty { position: absolute; inset: 0; overflow-y: auto; align-content: safe center; gap: 6px; scrollbar-width: thin; }
-/* In a short panel the long hint goes, so the buttons are not cut off at the bottom. */
-.slot[data-crowded="true"] .ly-empty-hint { display: none; }
+/* The "no lyrics" message never scrolls and is never cut off: as the panel gets shorter it gives up its hint, then its icon, then its padding. */
+.ly-empty { position: absolute; inset: 0; overflow: hidden; align-content: center; gap: 6px; }
+@container (max-height: 290px) { .ly-empty { padding: 14px 16px; gap: 4px; } .ly-empty-hint { display: none; } }
+@container (max-height: 170px) { .ly-empty > svg { display: none; } .ly-empty { padding: 8px 12px; } }
+@container (max-height: 110px) { .ly-empty .ly-empty-title { display: none; } }
 @media (max-width: 860px) { .ly-empty-hint { display: none; } }
 .ly-edit { position: absolute; top: 8px; left: 10px; z-index: 2; opacity: 0; transition: opacity .15s; padding: 6px; }
 .lyrics:hover .ly-edit, .ly-edit:focus-visible { opacity: .85; }

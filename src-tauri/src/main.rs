@@ -53,35 +53,38 @@ fn err(e: impl std::fmt::Display) -> String {
 fn set_queue(state: State<AppState>, paths: Vec<PathBuf>, start: usize, autoplay: bool) {
     state.0.play_queue(paths, start, autoplay);
 }
-#[tauri::command(async)]
+// The transport commands are plain (not async) commands on purpose: each one only drops a message on the player's queue, and
+// they have to arrive in the order the buttons were pressed. Async commands run on a thread pool, where two quick presses
+// (Previous, Previous) can swap places.
+#[tauri::command]
 fn play_entry(state: State<AppState>, id: EntryId) {
     state.0.player.play_entry(id);
 }
-#[tauri::command(async)]
+#[tauri::command]
 fn pause(state: State<AppState>) {
     state.0.player.pause();
 }
-#[tauri::command(async)]
+#[tauri::command]
 fn resume(state: State<AppState>) {
     state.0.player.resume();
 }
-#[tauri::command(async)]
+#[tauri::command]
 fn toggle_pause(state: State<AppState>) {
     state.0.player.toggle_pause();
 }
-#[tauri::command(async)]
+#[tauri::command]
 fn stop(state: State<AppState>) {
     state.0.player.stop();
 }
-#[tauri::command(async)]
+#[tauri::command]
 fn next(state: State<AppState>) {
     state.0.player.next();
 }
-#[tauri::command(async)]
+#[tauri::command]
 fn previous(state: State<AppState>) {
     state.0.player.previous();
 }
-#[tauri::command(async)]
+#[tauri::command]
 fn seek(state: State<AppState>, secs: f64) {
     state.0.player.seek(secs);
 }

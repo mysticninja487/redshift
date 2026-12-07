@@ -1,12 +1,14 @@
 /* Pixel Mono: a pocket recorder's spec sheet. Pill chips, dotted outlines, pixel display type
    on a grainy orange glow. */
-:root[data-skin="pixel"] { --chrome-h: 56px; --gap: calc(18px * var(--density)); --dot: 1.5px dotted color-mix(in srgb, var(--fg) 55%, transparent); }
+:root[data-skin="pixel"] { --chrome-h: 56px; --gap: calc(18px * var(--density)); --dot: 1.5px dotted color-mix(in srgb, var(--fg) 55%, transparent); --edge: 38px; }
 [data-skin="pixel"] .bg { background: radial-gradient(70% 60% at 50% 105%, color-mix(in srgb, var(--accent) 70%, transparent), transparent 70%), radial-gradient(60% 50% at 8% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%), var(--bg); }
 [data-skin="pixel"] body { font-family: var(--font-mono); }
 [data-skin="pixel"] .brand { font-family: var(--font-display); text-transform: uppercase; letter-spacing: .1em; font-size: .95rem; font-weight: 400; }
 [data-skin="pixel"] .nav-btn, [data-skin="pixel"] .btn, [data-skin="pixel"] .seg, [data-skin="pixel"] .select, [data-skin="pixel"] .text-input { font-family: var(--font-mono); text-transform: uppercase; letter-spacing: .08em; font-size: .72rem; }
 [data-skin="pixel"] .nav-btn { border: var(--dot); border-radius: 99px; padding: 7px 16px; margin-right: 4px; color: var(--fg); }
 [data-skin="pixel"] .nav-btn[aria-current="true"] { background: var(--fg); color: var(--bg); border-style: solid; }
+/* mid-width windows: the pill links get tighter before they can run into the tools */
+@media (max-width: 1400px) { [data-skin="pixel"] .nav-btn { padding: 7px 11px; letter-spacing: .04em; margin-right: 2px; } }
 [data-skin="pixel"] .btn { border: var(--dot); background: transparent; border-radius: 99px; }
 [data-skin="pixel"] .btn.primary { background: var(--accent); border: 0; box-shadow: none; }
 [data-skin="pixel"] .icon-btn { border: 0; }
@@ -26,8 +28,10 @@
 [data-skin="pixel"] .segmented { border: var(--dot); background: none; } [data-skin="pixel"] .select, [data-skin="pixel"] .text-input { border: var(--dot); background-color: transparent; }
 [data-skin="pixel"] .toggle { border: var(--dot); background: none; } [data-skin="pixel"] .tg-knob { background: var(--fg); }
 [data-skin="pixel"] .d-title { display: none; }
-[data-skin="pixel"] .d-side { display: block; right: 14px; top: 90px; }
+[data-skin="pixel"] .d-side { display: block; right: calc(var(--edge) / 2); transform: translateX(50%); top: 90px; }
 [data-skin="pixel"] .d-corner { display: block; width: 6px; height: 6px; background: var(--fg); border-radius: 50%; opacity: .8; }
 [data-skin="pixel"] .d-corner.tl { left: 14px; top: 14px; } [data-skin="pixel"] .d-corner.tr { right: 14px; top: 14px; } [data-skin="pixel"] .d-corner.bl { left: 14px; bottom: 14px; } [data-skin="pixel"] .d-corner.br { right: 14px; bottom: 14px; }
+/* the title bar owns the top corners now */
+[data-frame="custom"][data-skin="pixel"] .d-corner.tl, [data-frame="custom"][data-skin="pixel"] .d-corner.tr { display: none; }
 [data-skin="pixel"] .hero[data-mode="viz"] { border: var(--dot); border-radius: calc(var(--r-panel) + 8px); overflow: hidden; }
 [data-skin="pixel"] .art-frame { border-radius: 50%; }
