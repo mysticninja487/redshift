@@ -16,6 +16,7 @@ import { state } from '../state.js';
 import { tokens } from '../theme.js';
 import * as Col from '../color.js';
 import { ago, clear, clone, getPath, h, toast } from '../util.js';
+import { cancelSignIn, checkAccount, signIn, signInWithCookies, signOut, ytAccount } from '../ytaccount.js';
 import { askToEnableYoutube, askToGoOnline, checkForUpdates, online, openUpdateDialog, setOnline, updateStatus } from '../online.js';
 import { changedKeys } from './changes.js';
 import { VIZ, getViz, vizOptions } from '../viz/index.js';
@@ -571,17 +572,41 @@ export function mountSettings(root) {
       if (st.running) ytPoll = setTimeout(pollYt, 400); else emit('ytmusic-tools');
     }
     if (o.ytmusic) pollYt();
+    // The account: Google's own sign-in page in a window of its own, or cookies pasted by hand.
+    const acctBox = h('div', { class: 'yt-account' });
+    const paintAccount = () => {
+      if (!acctBox.isConnected && acctBox.dataset.shown) { offAcct(); return; }
+      acctBox.dataset.shown = '1';
+      const a = ytAccount.account;
+      const line = ytAccount.signedIn
+        ? h('p', { class: 'yt-who' }, h('strong', null, a?.name || 'Signed in'), a?.handle ? h('span', { class: 'hint', translate: 'no' }, ` ${a.handle}`) : null)
+        : h('p', { class: 'yt-who hint' }, ytAccount.busy ? 'Waiting for you to finish signing in…' : 'Not signed in');
+      const paste = h('textarea', { class: 'text-input yt-cookies', rows: 3, spellcheck: false, placeholder: 'SID=…; SAPISID=…; …', 'aria-label': 'Cookies' });
+      const pasteBtn = button('Use these cookies', async () => { if (await signInWithCookies(paste.value)) paste.value = ''; });
+      acctBox.replaceChildren(...[line,
+        ytAccount.error ? h('p', { class: 'rd-note is-error' }, ytAccount.error) : null,
+        h('div', { class: 'set-row set-actions' },
+          ytAccount.signedIn ? button('Sign out', signOut) : ytAccount.busy ? button('Cancel', cancelSignIn) : button('Sign in', signIn, { cls: 'primary' }),
+          ytAccount.signedIn ? button('Check the sign-in', checkAccount) : null),
+        ytAccount.signedIn ? null : h('details', { class: 'yt-paste' }, h('summary', null, 'Paste cookies instead'),
+          h('p', { class: 'hint' }, 'If the window cannot sign in, copy the Cookie line of a request to music.youtube.com from a browser you are signed in with (developer tools, Network tab) and paste it here.'), paste, pasteBtn)].filter(Boolean));
+    };
+    const offAcct = on('ytmusic-account', paintAccount);
+    paintAccount();
     const youtubeGroup = group('YouTube Music',
       row('YouTube Music', toggle({ label: 'YouTube Music', value: !!o.ytmusic, onChange: async (v) => {
         if (v && !await askToEnableYoutube()) { render(); return; }
         if (!v) await setOnline({ ytmusic: false });
         render();
-      } }), { hint: 'Browse YouTube Music and play its songs as a stream, nothing is saved. It sends music.youtube.com what you search and open, www.youtube.com a request to find a song’s audio address, and googlevideo.com a request for the audio, plus your IP address and the name and version of this app, as with any website. No account, sign-in or cookie of yours is used. It goes against YouTube’s terms of service, the audio is lossy (about 128 kbit/s AAC) and it can stop working when YouTube changes something.' }),
+      } }), { hint: 'Browse YouTube Music and play its songs as a stream, nothing is saved. It sends music.youtube.com what you search and open, www.youtube.com a request to find a song’s audio address, and googlevideo.com a request for the audio, plus your IP address and the name and version of this app, as with any website. Nothing of your account is used unless you sign in below. It goes against YouTube’s terms of service, the audio is lossy (about 128 kbit/s AAC) and it can stop working when YouTube changes something.' }),
       o.ytmusic ? [
         h('p', { class: 'hint' }, 'Playing needs two helper programs that Redshift downloads for you: yt-dlp (finds a song’s audio address) and Deno (lets it solve YouTube’s checks). They come from their GitHub release pages (github.com), are checked against the checksums published there, are kept in this app’s data folder and are never run on anything but YouTube Music requests.'),
         h('div', { class: 'set-row set-actions' }, ytInstallBtn, ytTestBtn, ytProbeBtn, ytDiagBtn, ytClearBtn),
         ytBar, ytStatus, ytTest,
-        h('p', { class: 'hint' }, 'If something does not work, press Test YouTube Music: it says which step fails. Save a diagnostic file writes the last replies Redshift got (no account details, there are none) so the problem can be fixed.'),
+        h('h4', { class: 'set-sub' }, 'Account'),
+        h('p', { class: 'hint' }, 'Signing in gives you your own Home, library and playlists. It happens on Google\u2019s own page in a separate window: Redshift never sees your password. Afterwards it keeps the sign-in cookies that page set, sealed by Windows so only your Windows user can open them, and sends them only to music.youtube.com. Sign out removes them. Google may not welcome sign-ins from apps it does not know, so use an account you can afford to lose rather than your main one.'),
+        acctBox,
+        h('p', { class: 'hint' }, 'If something does not work, press Test YouTube Music: it says which step fails. Save a diagnostic file writes the last replies Redshift got (never your cookies or password, but when you are signed in they can show your name and what is recommended to you) so the problem can be fixed.'),
       ] : null);
 
     return h('div', { class: 'set-page' },

@@ -1,6 +1,15 @@
 // Spanish (Español). Keys are the English text exactly as drawn; {n} and {m} stand for numbers, other {x} slots for any text.
 // Anything missing stays in English. Longer sentences come after the short words so a pattern never beats an exact match.
 export default {
+  "Account": "Cuenta",
+  "Sign in": "Iniciar sesión",
+  "Sign out": "Cerrar sesión",
+  "Not signed in": "Sin iniciar sesión",
+  "Check the sign-in": "Comprobar el inicio de sesión",
+  "Paste cookies instead": "Pegar cookies en su lugar",
+  "Use these cookies": "Usar estas cookies",
+  "Signed in": "Sesión iniciada",
+  "Waiting for you to finish signing in…": "Esperando a que termines de iniciar sesión…",
   "Now playing": "Reproduciendo",
   "Library": "Biblioteca",
   "Stats": "Estadísticas",

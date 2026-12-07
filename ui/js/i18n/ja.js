@@ -1,6 +1,15 @@
 // Japanese (日本語). Keys are the English text exactly as drawn; {n} and {m} stand for numbers, other {x} slots for any text.
 // Anything missing stays in English. Longer sentences come after the short words so a pattern never beats an exact match.
 export default {
+  "Account": "アカウント",
+  "Sign in": "ログイン",
+  "Sign out": "ログアウト",
+  "Not signed in": "ログインしていません",
+  "Check the sign-in": "ログインを確認",
+  "Paste cookies instead": "代わりにCookieを貼り付ける",
+  "Use these cookies": "このCookieを使う",
+  "Signed in": "ログイン済み",
+  "Waiting for you to finish signing in…": "ログインの完了を待っています…",
   "Now playing": "再生中",
   "Library": "ライブラリ",
   "Stats": "統計",

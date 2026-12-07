@@ -52,7 +52,7 @@ pub const SETTINGS_FILE: &str = "settings.json";
 mod archive;
 mod server;
 mod ytmusic;
-pub use ytmusic::{InstallState, TestStep, YtSong};
+pub use ytmusic::{AccountStatus, InstallState, TestStep, YtSong};
 pub use server::{ServerAlbumView, ServerArtistView, ServerPlaylistView, ServerSettings};
 
 const STATIONS_FILE: &str = "stations.json";

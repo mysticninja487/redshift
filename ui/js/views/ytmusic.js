@@ -390,6 +390,14 @@ export function mountYtmusic(root) {
   const refreshTools = async () => { try { tools = await api.ytmusicTools(); } catch { tools = null; } };
   const settled = debounce(() => { if (view?.status === 'done') render(); }, 300);
   on('settings', async () => { const was = ready(); if (was) await refreshTools(); if (was && !view) load(); else render(); });
+  let acctWas = null;
+  on('ytmusic-account', (a) => {
+    const now = `${a.signedIn}|${a.account?.handle ?? ''}`;
+    if (acctWas === null) { acctWas = now; return; }
+    if (now === acctWas) return;
+    acctWas = now; cache.clear(); homeChips = []; // Home and the shelves are personal once signed in
+    if (ready() && view) load(true);
+  });
   on('player', settled);
   on('favs', settled);
   on('ytmusic-tools', async () => {

@@ -1,6 +1,15 @@
 // French (Français). Keys are the English text exactly as drawn; {n} and {m} stand for numbers, other {x} slots for any text.
 // Anything missing stays in English. Longer sentences come after the short words so a pattern never beats an exact match.
 export default {
+  "Account": "Compte",
+  "Sign in": "Se connecter",
+  "Sign out": "Se déconnecter",
+  "Not signed in": "Non connecté",
+  "Check the sign-in": "Vérifier la connexion",
+  "Paste cookies instead": "Coller des cookies à la place",
+  "Use these cookies": "Utiliser ces cookies",
+  "Signed in": "Connecté",
+  "Waiting for you to finish signing in…": "En attente de la fin de votre connexion…",
   "Now playing": "En lecture",
   "Library": "Bibliothèque",
   "Stats": "Statistiques",

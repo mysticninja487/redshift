@@ -31,6 +31,7 @@ pub mod ranged;
 pub mod remote_playlist;
 pub mod subsonic;
 pub mod updates;
+pub mod ytauth;
 pub mod ytdlp;
 mod ytnative;
 mod ytprobe;

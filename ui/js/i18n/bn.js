@@ -1,6 +1,15 @@
 // Bengali (বাংলা). Keys are the English text exactly as drawn; {n} and {m} stand for numbers, other {x} slots for any text.
 // Anything missing stays in English. Longer sentences come after the short words so a pattern never beats an exact match.
 export default {
+  "Account": "অ্যাকাউন্ট",
+  "Sign in": "সাইন ইন",
+  "Sign out": "সাইন আউট",
+  "Not signed in": "সাইন ইন করা নেই",
+  "Check the sign-in": "সাইন-ইন যাচাই করুন",
+  "Paste cookies instead": "পরিবর্তে কুকি পেস্ট করুন",
+  "Use these cookies": "এই কুকিগুলো ব্যবহার করুন",
+  "Signed in": "সাইন ইন করা আছে",
+  "Waiting for you to finish signing in…": "আপনার সাইন-ইন শেষ হওয়ার অপেক্ষায়…",
   "Now playing": "এখন বাজছে",
   "Library": "লাইব্রেরি",
   "Stats": "পরিসংখ্যান",

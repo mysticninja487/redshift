@@ -110,6 +110,12 @@ pub(super) struct State {
     pub native_client_ua: AtomicBool,
     /// The visitor id YouTube Music gave this run, sent with the song lookup too.
     pub visitor: RwLock<Option<String>>,
+    /// The cookies of the signed-in account, if there is one (see `ytauth`).
+    pub auth: RwLock<Option<super::ytauth::YtAuth>>,
+    /// Where the account is kept on disk.
+    pub auth_file: RwLock<Option<PathBuf>>,
+    /// Who YouTube Music last said is signed in.
+    pub account: Mutex<Option<super::ytauth::YtAccount>>,
     pub downloads: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
     /// Songs yt-dlp is fetching (or has fetched) into the audio folder.
     pub fetches: Mutex<HashMap<String, std::sync::Arc<super::ytdlp::Fetch>>>,
@@ -347,7 +353,7 @@ impl Net {
     }
 
     /// One call to the web service. `what` is the plain-words purpose shown in the request log.
-    fn ytm_post(&self, endpoint: &str, mut body: Value, query: &str, what: &str) -> Result<Value> {
+    pub(super) fn ytm_post(&self, endpoint: &str, mut body: Value, query: &str, what: &str) -> Result<Value> {
         self.require_ytm()?;
         body["context"] = context();
         let url = format!("{}/{endpoint}?{query}prettyPrint=false&key={KEY}", self.ytm_api());
@@ -358,7 +364,9 @@ impl Net {
                 std::thread::sleep(Duration::from_millis(1200));
             }
             self.check_ytm_url(&url, Kind::Api)?;
-            let sent = self
+            // Signed in: the account's cookies and the page's request signature; otherwise the plain consent cookie.
+            let (cookie, authorization) = self.ytm_credentials();
+            let mut req = self
                 .agent
                 .post(&url)
                 .header("User-Agent", USER_AGENT)
@@ -367,9 +375,12 @@ impl Net {
                 .header("Content-Type", "application/json")
                 .header("Origin", "https://music.youtube.com")
                 .header("Referer", "https://music.youtube.com/")
-                .header("Cookie", "SOCS=CAI")
-                .header("X-Goog-AuthUser", "0")
-                .send(payload.as_str());
+                .header("Cookie", cookie.as_str())
+                .header("X-Goog-AuthUser", "0");
+            if let Some(a) = authorization.as_deref() {
+                req = req.header("Authorization", a).header("X-Origin", "https://music.youtube.com");
+            }
+            let sent = req.send(payload.as_str());
             let mut resp = match sent {
                 Ok(r) => r,
                 Err(e) => {
@@ -379,6 +390,8 @@ impl Net {
                 }
             };
             let status = resp.status().as_u16();
+            let refreshed: Vec<String> = resp.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()).map(str::to_string).collect();
+            self.ytm_take_cookies(&refreshed);
             let text = resp.body_mut().with_config().limit(MAX_JSON).lossy_utf8(true).read_to_string().map_err(|e| Error::Network(e.to_string()));
             let text = match text {
                 Ok(t) => t,
@@ -828,6 +841,82 @@ mod tests {
         assert!(!log[0].url.contains("key="), "the query part is not shown");
         let saved: Vec<_> = std::fs::read_dir(d.path().join("debug")).unwrap().collect();
         assert_eq!(saved.len(), 1, "the raw reply was kept for the diagnostic");
+    }
+
+    const MENU_REPLY: &str = r#"{"actions": [{"openPopupAction": {"popup": {"multiPageMenuRenderer": {"header": {"activeAccountHeaderRenderer": {
+        "accountName": {"runs": [{"text": "Mira Solano"}]}, "channelHandle": {"runs": [{"text": "@mira"}]}}}}}}}]}"#;
+
+    fn session() -> super::super::ytauth::YtAuth {
+        super::super::ytauth::YtAuth::from_text("SID=s1; SAPISID=k/1; __Secure-3PSID=s3; HSID=h").unwrap()
+    }
+
+    #[test]
+    fn a_signed_in_request_carries_the_account_and_is_signed_and_a_signed_out_one_does_not() {
+        use super::super::testserver::*;
+        let d = tempfile::tempdir().unwrap();
+        let s = start(vec![reply(200, SEARCH_REPLY), reply(200, SEARCH_REPLY)]);
+        let n = net_for(&s, d.path());
+        n.ytm_load_account(d.path().join("account.bin"));
+        n.ytm_search("a", None).unwrap();
+        let plain = s.requests.lock()[0].to_lowercase();
+        assert!(!plain.contains("authorization") && plain.contains("cookie: socs=cai") && !plain.contains("sapisid"), "{plain}");
+
+        let s = start(vec![reply(200, MENU_REPLY), reply(200, SEARCH_REPLY)]);
+        let n = net_for(&s, d.path());
+        n.ytm_load_account(d.path().join("account.bin"));
+        let account = n.ytm_set_account(session()).unwrap();
+        assert_eq!((account.name.as_str(), account.handle.as_str()), ("Mira Solano", "@mira"));
+        assert!(n.ytm_signed_in());
+        n.ytm_search("a", None).unwrap();
+        let first = s.requests.lock()[0].clone();
+        assert!(first.starts_with("POST /youtubei/v1/account/account_menu?"), "{first}");
+        let second = s.requests.lock()[1].clone();
+        let lower = second.to_lowercase();
+        assert!(lower.contains("authorization: sapisidhash "), "{second}");
+        assert!(lower.contains("cookie: sid=s1; sapisid=k/1; __secure-3psid=s3; hsid=h; socs=cai"), "{second}");
+        assert!(lower.contains("x-origin: https://music.youtube.com"), "{second}");
+        let log = format!("{:?}", n.log());
+        assert!(!log.contains("k/1") && !log.contains("s1"), "no cookie value in the request log");
+
+        // after a restart the account is found again from the file
+        let n2 = Net::new(d.path().join("cache2"), "t", &[]);
+        n2.ytm_load_account(d.path().join("account.bin"));
+        assert!(n2.ytm_signed_in());
+        n2.ytm_sign_out();
+        assert!(!n2.ytm_signed_in() && !d.path().join("account.bin").exists(), "signing out removes the file too");
+    }
+
+    #[test]
+    fn a_sign_in_youtube_does_not_recognise_is_not_kept() {
+        use super::super::testserver::*;
+        let d = tempfile::tempdir().unwrap();
+        let s = start(vec![reply(200, r#"{"actions": [{"openPopupAction": {"popup": {"multiPageMenuRenderer": {"sections": []}}}}]}"#)]);
+        let n = net_for(&s, d.path());
+        n.ytm_load_account(d.path().join("account.bin"));
+        let e = n.ytm_set_account(session()).unwrap_err().to_string();
+        assert!(e.contains("does not recognise"), "{e}");
+        assert!(!n.ytm_signed_in() && !d.path().join("account.bin").exists());
+        assert!(n.ytm_set_account(super::super::ytauth::YtAuth::from_text("SOCS=CAI; VISITOR=1").unwrap()).unwrap_err().to_string().contains("do not look like a signed-in"));
+    }
+
+    #[test]
+    fn cookies_a_reply_refreshes_are_followed_and_saved() {
+        use super::super::testserver::*;
+        let d = tempfile::tempdir().unwrap();
+        let mut refreshed = reply(200, SEARCH_REPLY);
+        refreshed.headers.push(("Set-Cookie".into(), "__Secure-3PSIDTS=rotated; Path=/; Secure".into()));
+        refreshed.headers.push(("Set-Cookie".into(), "HSID=h2; Path=/; Secure".into()));
+        let s = start(vec![reply(200, MENU_REPLY), refreshed, reply(200, SEARCH_REPLY)]);
+        let n = net_for(&s, d.path());
+        let file = d.path().join("account.bin");
+        n.ytm_load_account(file.clone());
+        n.ytm_set_account(session()).unwrap();
+        n.ytm_search("a", None).unwrap();
+        n.ytm_search("b", None).unwrap();
+        let third = s.requests.lock()[2].to_lowercase();
+        assert!(third.contains("hsid=h2") && third.contains("__secure-3psidts=rotated"), "{third}");
+        let saved = super::super::ytauth::YtAuth::load(&file).unwrap();
+        assert_eq!((saved.get("HSID"), saved.get("__Secure-3PSIDTS")), (Some("h2"), Some("rotated")), "the file follows the jar");
     }
 
     #[test]

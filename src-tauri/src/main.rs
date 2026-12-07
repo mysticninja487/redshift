@@ -912,6 +912,151 @@ async fn ytmusic_save_diagnostic(state: State<'_, AppState>) -> CmdResult<String
     let core = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || core.ytmusic_save_diagnostic()).await.map_err(err)?.map(|p| p.to_string_lossy().into_owned()).map_err(err)
 }
+// ---- YouTube Music account ------------------------------------------------------------------
+//
+// Signing in happens on Google's own page in a window of its own. That window is not one of the
+// app's windows: it has no access to Redshift's commands (the capability file lists only "main"
+// and "mini"), it keeps its cookies in a folder of its own, and it is closed and wiped as soon as
+// the session has been read. Redshift never sees a password; it reads the cookies the page set,
+// checks that YouTube Music accepts them, and keeps them sealed by Windows (see net::ytauth).
+
+const SIGNIN_LABEL: &str = "ytm-signin";
+const SIGNIN_URL: &str = "https://accounts.google.com/ServiceLogin?service=youtube&hl=en&passive=false&continue=https%3A%2F%2Fmusic.youtube.com%2F";
+const SIGNIN_HOME: &str = "https://music.youtube.com/";
+
+fn signin_profile(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(err)?.join("ytm-signin-profile"))
+}
+
+/// Removes the sign-in window's own cookie folder. The window may still be letting go of it, so it retries.
+fn wipe_signin_profile(dir: PathBuf) {
+    std::thread::spawn(move || {
+        for _ in 0..10 {
+            if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    });
+}
+
+fn signin_event(app: &AppHandle, state: &str, detail: serde_json::Value) {
+    let _ = app.emit_to("main", "ytm-signin", serde_json::json!({ "state": state, "detail": detail }));
+}
+
+/// Opens the sign-in window and watches it. The result arrives as a `ytm-signin` event:
+/// `ok` (with the account), `error` (with a message) or `closed` (the person closed the window).
+#[tauri::command]
+async fn ytm_sign_in_open(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    let core = state.0.clone();
+    if !core.online().enabled || !core.online().ytmusic {
+        return Err("Turn on YouTube Music in Settings > Online first.".into());
+    }
+    if let Some(w) = app.get_webview_window(SIGNIN_LABEL) {
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let profile = signin_profile(&app)?;
+    let _ = std::fs::remove_dir_all(&profile);
+    let url: tauri::Url = SIGNIN_URL.parse().map_err(err)?;
+    let mut builder = WebviewWindowBuilder::new(&app, SIGNIN_LABEL, WebviewUrl::External(url))
+        .title("Sign in to YouTube Music")
+        .inner_size(500.0, 720.0)
+        .min_inner_size(420.0, 560.0)
+        .data_directory(profile.clone());
+    if let Some(main) = app.get_webview_window("main") {
+        builder = builder.parent(&main).map_err(err)?;
+    }
+    let win = builder.build().map_err(err)?;
+    let _ = win.set_focus();
+    let handle = app.clone();
+    // Reading cookies from the window has to happen off the main thread and off any event handler
+    // (on Windows it waits for the window's own thread), hence a plain thread of its own.
+    std::thread::spawn(move || {
+        let home: tauri::Url = SIGNIN_HOME.parse().expect("constant address");
+        let started = Instant::now();
+        let mut tries = 0u32;
+        loop {
+            std::thread::sleep(Duration::from_millis(1500));
+            let Some(win) = handle.get_webview_window(SIGNIN_LABEL) else {
+                signin_event(&handle, "closed", serde_json::Value::Null);
+                break;
+            };
+            if started.elapsed() > Duration::from_secs(20 * 60) {
+                let _ = win.close();
+                signin_event(&handle, "error", "The sign-in took too long, so it was closed. Try again.".into());
+                break;
+            }
+            // Only look once the page is back on YouTube Music: that is when Google is done with the person.
+            let on_music = win.url().map(|u| u.host_str() == Some("music.youtube.com")).unwrap_or(false);
+            if !on_music {
+                continue;
+            }
+            let Ok(cookies) = win.cookies_for_url(home.clone()) else { continue };
+            let pairs: Vec<(String, String)> = cookies.iter().map(|c| (c.name().to_string(), c.value().to_string())).collect();
+            let Ok(auth) = redshift_core::net::ytauth::YtAuth::from_window_cookies(pairs) else { continue };
+            if !auth.looks_signed_in() {
+                continue;
+            }
+            tries += 1;
+            match core.ytmusic_sign_in(auth) {
+                Ok(account) => {
+                    let _ = win.close();
+                    wipe_signin_profile(signin_profile(&handle).unwrap_or_default());
+                    signin_event(&handle, "ok", serde_json::to_value(account).unwrap_or_default());
+                    break;
+                }
+                // The cookies can arrive a moment before the session is complete: try a few times before giving up.
+                Err(_) if tries < 4 => continue,
+                Err(e) => {
+                    let _ = win.close();
+                    wipe_signin_profile(signin_profile(&handle).unwrap_or_default());
+                    signin_event(&handle, "error", err(e).into());
+                    break;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Closes the sign-in window if it is open.
+#[tauri::command]
+fn ytm_sign_in_cancel(app: AppHandle) {
+    if let Some(w) = app.get_webview_window(SIGNIN_LABEL) {
+        let _ = w.close();
+    }
+}
+
+#[tauri::command]
+fn ytm_account_status(state: State<AppState>) -> redshift_core::app::AccountStatus {
+    state.0.ytmusic_account_status()
+}
+
+/// Asks YouTube Music who is signed in (shows whether the saved session still works).
+#[tauri::command]
+async fn ytm_account(state: State<'_, AppState>) -> CmdResult<redshift_core::net::ytauth::YtAccount> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_account()).await.map_err(err)?.map_err(err)
+}
+
+/// The fallback: cookies pasted by hand.
+#[tauri::command]
+async fn ytm_sign_in_cookies(state: State<'_, AppState>, text: String) -> CmdResult<redshift_core::net::ytauth::YtAccount> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_sign_in_text(&text)).await.map_err(err)?.map_err(err)
+}
+
+#[tauri::command]
+fn ytm_sign_out(app: AppHandle, state: State<AppState>) {
+    state.0.ytmusic_sign_out();
+    if let Some(w) = app.get_webview_window(SIGNIN_LABEL) {
+        let _ = w.close();
+    }
+    if let Ok(dir) = signin_profile(&app) {
+        wipe_signin_profile(dir);
+    }
+}
 #[tauri::command]
 fn ytmusic_clear_cache(state: State<AppState>) {
     state.0.ytmusic_clear_cache()
@@ -1359,7 +1504,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
+            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, ytm_sign_in_open, ytm_sign_in_cancel, ytm_account_status, ytm_account, ytm_sign_in_cookies, ytm_sign_out, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
             queue_append, queue_play_next, queue_remove, queue_move, queue_clear, player_state, queue_view,
             get_settings, set_volume, set_muted, set_shuffle, set_repeat, set_crossfade_secs, set_rate, set_replaygain, set_exclusive, set_bit_perfect,
             output_devices, set_output_device,

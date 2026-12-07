@@ -1,6 +1,15 @@
 // German (Deutsch). Keys are the English text exactly as drawn; {n} and {m} stand for numbers, other {x} slots for any text.
 // Anything missing stays in English. Longer sentences come after the short words so a pattern never beats an exact match.
 export default {
+  "Account": "Konto",
+  "Sign in": "Anmelden",
+  "Sign out": "Abmelden",
+  "Not signed in": "Nicht angemeldet",
+  "Check the sign-in": "Anmeldung prüfen",
+  "Paste cookies instead": "Stattdessen Cookies einfügen",
+  "Use these cookies": "Diese Cookies verwenden",
+  "Signed in": "Angemeldet",
+  "Waiting for you to finish signing in…": "Warte, bis du die Anmeldung abgeschlossen hast …",
   "Now playing": "Wiedergabe",
   "Library": "Bibliothek",
   "Stats": "Statistiken",

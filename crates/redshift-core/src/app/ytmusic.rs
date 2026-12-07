@@ -19,6 +19,8 @@ const SONGS_FILE: &str = "ytmusic-songs.json";
 const TOOLS_DIR: &str = "tools";
 const DEBUG_DIR: &str = "ytmusic-debug";
 const DIAGNOSTIC_FILE: &str = "ytmusic-diagnostic.json";
+/// The signed-in account, sealed by Windows for this user (see `net::ytauth`).
+const ACCOUNT_FILE: &str = "ytmusic-account.bin";
 /// How many songs' details are remembered, so a queue restored at launch shows titles at once.
 const SONG_CACHE_MAX: usize = 2000;
 const COVER_FILES_MAX: usize = 800;
@@ -49,6 +51,13 @@ pub struct InstallState {
     /// Finished at least once during this run of the app.
     pub finished: bool,
     pub status: Option<ToolStatus>,
+}
+
+/// Whether an account is signed in.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct AccountStatus {
+    pub signed_in: bool,
+    pub account: Option<crate::net::ytauth::YtAccount>,
 }
 
 /// One line of the self-test.
@@ -169,8 +178,37 @@ impl App {
         let (y, d) = (dir.join(crate::net::ytdlp::ytdlp_file_name()), dir.join(crate::net::ytdlp::deno_file_name()));
         self.net.set_ytmusic_tools(y.is_file().then_some(y), d.is_file().then_some(d), Some(dir.join("cache")));
         self.net.set_ytmusic_debug_dir(Some(self.data_dir.join(DEBUG_DIR)));
+        self.net.ytm_load_account(self.data_dir.join(ACCOUNT_FILE));
         let o = self.online();
         self.net.set_ytmusic_on(o.enabled && o.ytmusic);
+    }
+
+    /// Whether a sign-in is kept, and who it is as far as is known without asking.
+    pub fn ytmusic_account_status(&self) -> AccountStatus {
+        AccountStatus { signed_in: self.net.ytm_signed_in(), account: self.net.ytm_account_known() }
+    }
+
+    /// Asks YouTube Music who is signed in (this also shows whether the saved session still works).
+    pub fn ytmusic_account(&self) -> Result<crate::net::ytauth::YtAccount> {
+        self.ytmusic_gate()?;
+        self.net.ytm_account()
+    }
+
+    /// Takes the cookies of a session the person just signed in with (or pasted): kept only if
+    /// YouTube Music accepts them.
+    pub fn ytmusic_sign_in(&self, auth: crate::net::ytauth::YtAuth) -> Result<crate::net::ytauth::YtAccount> {
+        self.ytmusic_gate()?;
+        self.net.ytm_set_account(auth)
+    }
+
+    /// Sign in from pasted text (a `Cookie:` line or a cookies file).
+    pub fn ytmusic_sign_in_text(&self, text: &str) -> Result<crate::net::ytauth::YtAccount> {
+        self.ytmusic_sign_in(crate::net::ytauth::YtAuth::from_text(text)?)
+    }
+
+    /// Forgets the account: the cookies here and on disk.
+    pub fn ytmusic_sign_out(&self) {
+        self.net.ytm_sign_out();
     }
 
     fn remember_ytmusic(&self, songs: impl IntoIterator<Item = YtSong>) {
@@ -623,6 +661,23 @@ mod tests {
 
     fn on(app: &App, yt: bool) {
         app.set_online(OnlineSettings { enabled: true, ytmusic: yt, ..OnlineSettings::default() });
+    }
+
+    #[test]
+    fn signing_in_needs_youtube_music_switched_on_and_signing_out_is_always_possible() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = open(dir.path());
+        assert_eq!(app.ytmusic_account_status(), AccountStatus::default());
+        // Switched off: nothing is sent anywhere, even for a well-formed paste.
+        assert!(matches!(app.ytmusic_sign_in_text("Cookie: SID=a; SAPISID=b"), Err(Error::Offline)));
+        assert!(matches!(app.ytmusic_account(), Err(Error::Offline)));
+        // Text that is not cookies is refused before anything is sent.
+        on(&app, true);
+        assert!(app.ytmusic_sign_in_text("hello there").is_err());
+        assert!(app.ytmusic_sign_in_text("Cookie: a=1").is_err());
+        assert!(!app.ytmusic_account_status().signed_in);
+        app.ytmusic_sign_out();
+        assert!(!app.ytmusic_account_status().signed_in);
     }
 
     #[test]

@@ -1,6 +1,15 @@
 // Simplified Chinese (简体中文). Keys are the English text exactly as drawn; {n} and {m} stand for numbers, other {x} slots for any text.
 // Anything missing stays in English. Longer sentences come after the short words so a pattern never beats an exact match.
 export default {
+  "Account": "账户",
+  "Sign in": "登录",
+  "Sign out": "退出登录",
+  "Not signed in": "未登录",
+  "Check the sign-in": "检查登录",
+  "Paste cookies instead": "改为粘贴 Cookie",
+  "Use these cookies": "使用这些 Cookie",
+  "Signed in": "已登录",
+  "Waiting for you to finish signing in…": "正在等待你完成登录…",
   "Now playing": "正在播放",
   "Library": "音乐库",
   "Stats": "统计",

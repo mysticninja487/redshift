@@ -198,6 +198,7 @@ async function boot() {
   app.append(h('div', { class: 'grain' }));
   initKeys();
   initHost();
+  import('./ytaccount.js').then((m) => m.initYtAccount()).catch((e) => console.warn(e));
   if (takeMigrated()) setTimeout(() => toast('Redshift now opens in the new Classic layout. Your other skins are still in the skin menu and Settings.'), 800);
   try { await initController(); } catch (e) { console.error(e); toast('Could not reach the audio engine', 'error'); }
   document.documentElement.dataset.ready = 'true';

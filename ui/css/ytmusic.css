@@ -82,3 +82,11 @@
 .yt-top-sub { color: var(--fg2); font-size: .86rem; }
 .yt-top-play { margin-top: 10px; }
 @media (max-width: 860px) { .yt-top { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---- account (Settings > Online > YouTube Music) ---- */
+.set-sub { margin: 18px 0 4px; font-size: .9rem; font-weight: 600; color: var(--fg); }
+.yt-account { display: flex; flex-direction: column; gap: 8px; max-width: 640px; }
+.yt-who { margin: 0; }
+.yt-paste summary { cursor: pointer; color: var(--fg2); font-size: .84rem; }
+.yt-paste[open] { display: flex; flex-direction: column; gap: 8px; }
+.yt-cookies { width: 100%; font-family: var(--font-mono); font-size: .76rem; resize: vertical; }
