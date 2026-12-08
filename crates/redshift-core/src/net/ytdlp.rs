@@ -201,6 +201,7 @@ pub(super) fn parse_resolved(line: &[u8], warnings: &str) -> Result<Resolved> {
         expires,
         summary,
         at: super::now_secs(),
+        tracking: None,
     })
 }
 

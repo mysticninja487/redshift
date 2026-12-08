@@ -606,6 +606,8 @@ export function mountSettings(root) {
         h('h4', { class: 'set-sub' }, 'Account'),
         h('p', { class: 'hint' }, 'Signing in gives you your own Home, library and playlists. It happens on Google\u2019s own page in a separate window: Redshift never sees your password. Afterwards it keeps the sign-in cookies that page set, sealed by Windows so only your Windows user can open them, and sends them only to music.youtube.com. Sign out removes them. Google may not welcome sign-ins from apps it does not know, so use an account you can afford to lose rather than your main one.'),
         acctBox,
+        flag('ytmusic_sync_likes', 'Keep likes in sync', 'The heart on a YouTube Music song also likes it on your account, and taking the heart off takes the like back. Needs a sign-in.'),
+        flag('ytmusic_history', 'Add what I play to my history', 'Tells YouTube Music about each song that counted as played here (your \u201cCounts as played after\u201d setting), so it shows in your history there and shapes its recommendations. Off by default. Needs a sign-in.'),
         h('p', { class: 'hint' }, 'If something does not work, press Test YouTube Music: it says which step fails. Save a diagnostic file writes the last replies Redshift got (never your cookies or password, but when you are signed in they can show your name and what is recommended to you) so the problem can be fixed.'),
       ] : null);
 
@@ -893,7 +895,8 @@ export function mountSettings(root) {
       group('Now playing',
         row('Technical details', toggle({ label: 'Technical details', value: c.info.format, onChange: (v) => set('info.format', v) }), { hint: 'Codec, sample rate and bit depth.', path: 'info.format', redo: again }),
         row('ReplayGain note', toggle({ label: 'ReplayGain note', value: c.info.replaygain, onChange: (v) => set('info.replaygain', v) }), { path: 'info.replaygain', redo: again }),
-        row('Small cover', toggle({ label: 'Small cover', value: c.info.cover, onChange: (v) => set('info.cover', v) }), { path: 'info.cover', redo: again })),
+        row('Small cover', toggle({ label: 'Small cover', value: c.info.cover, onChange: (v) => set('info.cover', v) }), { path: 'info.cover', redo: again }),
+        c.info.cover ? row('Cover size', select({ label: 'Cover size', value: c.info.coverSize ?? 'auto', options: [{ value: 'auto', label: 'Auto' }, { value: 'small', label: 'Small' }, { value: 'medium', label: 'Medium' }, { value: 'large', label: 'Large' }], onChange: (v) => { set('info.coverSize', v); } }), { hint: 'In a side column. Auto uses the room that is left under the song details.', path: 'info.coverSize', redo: again }) : null),
       group('Progress bar',
         row('Style', segmented({ label: 'Progress bar style', options: [{ value: 'line', label: 'Line' }, { value: 'wave', label: 'Waveform' }, { value: 'ticks', label: 'Ruler' }, { value: 'dots', label: 'Dots' }], value: c.seek.style, onChange: (v) => set('seek.style', v) }), { path: 'seek.style', redo: again }),
         row('Show times', toggle({ label: 'Show times', value: c.seek.times, onChange: (v) => set('seek.times', v) }), { path: 'seek.times', redo: again }),

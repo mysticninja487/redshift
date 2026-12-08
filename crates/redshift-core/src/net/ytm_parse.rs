@@ -42,6 +42,8 @@ pub struct YtItem {
     /// Extra page parameters (categories need them).
     pub params: Option<String>,
     pub explicit: bool,
+    /// The id a playlist gives this place in it; needed to take the song out of that playlist.
+    pub set_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -92,6 +94,14 @@ pub struct YtPage {
     pub continuation: Option<String>,
     /// The mood chips of Home (empty on every other page).
     pub chips: Vec<YtChip>,
+    /// The playlist is the signed-in person's own and can be changed.
+    pub editable: bool,
+    /// An artist page: the id to follow, and whether the person already does.
+    pub channel_id: Option<String>,
+    pub subscribed: Option<bool>,
+    /// An album or playlist page: the playlist to save to the library, and whether it is saved.
+    pub save_id: Option<String>,
+    pub saved: Option<bool>,
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -134,6 +144,27 @@ fn runs_at<'a>(v: &'a Value, path: &str) -> Vec<&'a Value> {
 }
 
 /// The first value stored under `key` anywhere below `v` (not looking into menus).
+/// Every value under `key` below `v` (the menus are skipped, as in `find_key`).
+fn collect_key<'a>(v: &'a Value, key: &str, depth: u8, out: &mut Vec<&'a Value>) {
+    if depth == 0 {
+        return;
+    }
+    match v {
+        Value::Object(o) => {
+            if let Some(x) = o.get(key) {
+                out.push(x);
+            }
+            for (k, x) in o {
+                if k != "menu" && k != key {
+                    collect_key(x, key, depth - 1, out);
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| collect_key(x, key, depth - 1, out)),
+        _ => {}
+    }
+}
+
 fn find_key<'a>(v: &'a Value, key: &str, depth: u8) -> Option<&'a Value> {
     if depth == 0 {
         return None;
@@ -361,6 +392,7 @@ fn row_item(row: &Value) -> Option<YtItem> {
     let subtitle = sub_runs.iter().filter_map(|r| r.get("text").and_then(Value::as_str)).collect::<String>();
     let mut item = YtItem { title, thumb: best_thumb(row.get("thumbnail").unwrap_or(row)), explicit: is_explicit(row), ..Default::default() };
     item.playlist_id = playlist_id_of(row);
+    item.set_id = str_at(row, "playlistItemData.playlistSetVideoId").filter(|s| s.len() <= 120).map(str::to_string);
     // Album and playlist rows keep the length in a fixed column and the plays or album in a third.
     if let Some(d) = at(row, "fixedColumns.0.musicResponsiveListItemFixedColumnRenderer.text").map(text_of).and_then(|t| parse_duration(&t)) {
         item.duration_secs = Some(d);
@@ -684,7 +716,19 @@ pub fn parse_page(reply: &Value) -> YtPage {
         if page.kind.is_empty() && find_key(h, "musicImmersiveHeaderRenderer", 1).is_some() {
             page.kind = "artist".into();
         }
+        if let Some(b) = find_key(h, "subscribeButtonRenderer", 12) {
+            page.channel_id = b.get("channelId").and_then(Value::as_str).filter(|c| c.len() <= 40).map(str::to_string);
+            page.subscribed = b.get("subscribed").and_then(Value::as_bool);
+        }
+        // "Save to library" is a toggle whose icon says LIBRARY_ADD (not saved) or LIBRARY_SAVED.
+        let mut toggles = Vec::new();
+        collect_key(h, "toggleButtonRenderer", 12, &mut toggles);
+        if let Some(t) = toggles.into_iter().find(|t| matches!(str_at(t, "defaultIcon.iconType"), Some("LIBRARY_ADD" | "LIBRARY_SAVED")) || matches!(str_at(t, "toggledIcon.iconType"), Some("LIBRARY_SAVED"))) {
+            page.saved = t.get("isToggled").and_then(Value::as_bool);
+            page.save_id = ["defaultServiceEndpoint", "toggledServiceEndpoint"].iter().find_map(|k| str_at(t, &format!("{k}.likeEndpoint.target.playlistId"))).filter(|p| p.len() <= 80).map(str::to_string);
+        }
     }
+    page.editable = find_key(reply, "musicEditablePlaylistDetailHeaderRenderer", 14).is_some();
     page
 }
 
@@ -865,6 +909,25 @@ mod tests {
         assert_eq!(lyrics_browse_id(&reply).as_deref(), Some("MPLYt_abc"));
         let lyr = json!({"contents": {"sectionListRenderer": {"contents": [{"musicDescriptionShelfRenderer": {"description": {"runs": [run("Line one\nLine two")]}}}]}}});
         assert_eq!(parse_lyrics(&lyr).as_deref(), Some("Line one\nLine two"));
+    }
+
+    #[test]
+    fn a_page_tells_what_the_signed_in_person_can_do_with_it() {
+        let reply = json!({"header": {"musicEditablePlaylistDetailHeaderRenderer": {"header": {"musicResponsiveHeaderRenderer": {
+            "title": {"runs": [{"text": "Road trip"}]},
+            "buttons": [{"toggleButtonRenderer": {"isToggled": true, "defaultIcon": {"iconType": "LIBRARY_ADD"}, "toggledIcon": {"iconType": "LIBRARY_SAVED"},
+                "defaultServiceEndpoint": {"likeEndpoint": {"status": "LIKE", "target": {"playlistId": "OLAK5uy_abc"}}}}}]}}}},
+          "contents": {"musicPlaylistShelfRenderer": {"contents": [{"musicResponsiveListItemRenderer": {
+            "playlistItemData": {"videoId": "dQw4w9WgXcQ", "playlistSetVideoId": "SET42"},
+            "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "A song"}]}}}]}}]}}});
+        let p = parse_page(&reply);
+        assert!(p.editable);
+        assert_eq!((p.saved, p.save_id.as_deref()), (Some(true), Some("OLAK5uy_abc")));
+        assert_eq!(p.sections[0].items[0].set_id.as_deref(), Some("SET42"));
+        let artist = json!({"header": {"musicImmersiveHeaderRenderer": {"title": {"runs": [{"text": "Band"}]},
+            "subscriptionButton": {"subscribeButtonRenderer": {"channelId": "UCabcdefghijklmnop", "subscribed": false}}}}});
+        let p = parse_page(&artist);
+        assert_eq!((p.channel_id.as_deref(), p.subscribed, p.editable), (Some("UCabcdefghijklmnop"), Some(false), false));
     }
 
     #[test]

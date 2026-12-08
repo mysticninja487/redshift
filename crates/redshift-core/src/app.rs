@@ -225,11 +225,16 @@ pub struct OnlineSettings {
     /// Allow the YouTube Music screen: browsing it and playing its songs (through yt-dlp). Off
     /// until asked for: it goes against YouTube's terms and the audio is lossy.
     pub ytmusic: bool,
+    /// Tell YouTube Music about each song that counted as played, so it shows in the account's
+    /// history (needs a sign-in). Off until asked for.
+    pub ytmusic_history: bool,
+    /// Pressing the heart on a YouTube Music song likes it on the account too (needs a sign-in).
+    pub ytmusic_sync_likes: bool,
 }
 
 impl Default for OnlineSettings {
     fn default() -> Self {
-        Self { enabled: false, lyrics: true, auto_lyrics: true, lyrics_provider: LyricsProvider::Auto, updates: true, radio: true, server: true, archive: true, ytmusic: false }
+        Self { enabled: false, lyrics: true, auto_lyrics: true, lyrics_provider: LyricsProvider::Auto, updates: true, radio: true, server: true, archive: true, ytmusic: false, ytmusic_history: false, ytmusic_sync_likes: true }
     }
 }
 
@@ -1452,6 +1457,9 @@ impl App {
                         s.record_play(&cur.path);
                     }
                 });
+                if tick.counted {
+                    self.ytmusic_listened(&cur.path);
+                }
             }
         }
     }

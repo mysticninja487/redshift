@@ -390,6 +390,7 @@ pub(super) fn parse_player(v: &Value, c: &NativeClient, client_ua: bool) -> Resu
         duration: num("approxDurationMs").map(|ms| ms / 1000.0).or_else(|| param("dur").and_then(|s| s.parse().ok())),
         summary,
         at: super::now_secs(),
+        tracking: v["playbackTracking"]["videostatsPlaybackUrl"]["baseUrl"].as_str().filter(|u| u.starts_with("https://s.youtube.com/api/stats/") && u.len() < 2000).map(str::to_string),
         url,
     })
 }

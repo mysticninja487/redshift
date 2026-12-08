@@ -27,7 +27,7 @@ pub const HOST: &str = "music.youtube.com";
 const API: &str = "https://music.youtube.com/youtubei/v1";
 /// The key the YouTube Music web page itself sends with every request.
 const KEY: &str = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0";
+pub(super) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0";
 /// The biggest page reply accepted.
 const MAX_JSON: u64 = 12 * 1024 * 1024;
 const MAX_IMAGE: u64 = 4 * 1024 * 1024;
@@ -69,6 +69,8 @@ pub struct Resolved {
     pub summary: Value,
     /// Seconds since 1970 when yt-dlp found it.
     pub at: u64,
+    /// The address the page reports a listen to (from the song's own lookup), if it gave one.
+    pub tracking: Option<String>,
 }
 
 #[derive(Default)]
@@ -171,6 +173,8 @@ pub(super) enum Kind {
     Player,
     Image,
     Audio,
+    /// The page's playback report (what makes a song show in the person's history).
+    Tracking,
 }
 
 impl Net {
@@ -274,6 +278,11 @@ impl Net {
 
     /// Behaves as if the audio server had already answered Redshift, so songs are streamed. Never called by the app.
     #[doc(hidden)]
+    pub fn ytm_set_tracking_for_tests(&self, id: &str, url: &str) {
+        let r = Resolved { url: String::new(), headers: vec![], ext: String::new(), acodec: String::new(), abr: None, asr: None, filesize: None, duration: None, expires: u64::MAX, summary: Value::Null, at: 0, tracking: Some(url.to_string()) };
+        self.ytm.resolved.lock().insert(id.to_string(), r);
+    }
+
     pub fn ytm_assume_direct_for_tests(&self) {
         self.ytm.direct_works.store(true, Ordering::Relaxed);
         self.ytm.direct_check.store(true, Ordering::Relaxed);
@@ -311,6 +320,7 @@ impl Net {
                 Kind::Player => host == super::ytnative::PLAYER_HOST && uri.path() == "/youtubei/v1/player",
                 Kind::Image => host.ends_with(".googleusercontent.com") || host.ends_with(".ggpht.com") || host == "i.ytimg.com" || host.ends_with(".ytimg.com"),
                 Kind::Audio => host.ends_with(".googlevideo.com"),
+                Kind::Tracking => host == "s.youtube.com" && uri.path().starts_with("/api/stats/"),
             };
             if ok {
                 return Ok(());
@@ -791,6 +801,8 @@ mod tests {
         assert!(n.check_ytm_url("https://googlevideo.com.evil.example/videoplayback", Kind::Audio).is_err());
         assert!(n.check_ytm_url("http://rr1---sn-abc.googlevideo.com/videoplayback", Kind::Audio).is_err(), "https only");
         assert!(n.check_ytm_url("https://music.youtube.com/", Kind::Audio).is_err(), "each kind has its own servers");
+        assert!(n.check_ytm_url("https://s.youtube.com/api/stats/playback?docid=x", Kind::Tracking).is_ok());
+        assert!(n.check_ytm_url("https://s.youtube.com/other", Kind::Tracking).is_err() && n.check_ytm_url("https://evil.example/api/stats/playback", Kind::Tracking).is_err());
     }
 
     #[test]

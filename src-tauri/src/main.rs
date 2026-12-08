@@ -462,6 +462,21 @@ fn set_favourite(app: AppHandle, state: State<AppState>, paths: Vec<PathBuf>, on
     let n = state.0.set_favourite(&paths, on);
     // Both the main window and the mini player show hearts, so tell them both.
     let _ = app.emit("favourites-changed", n);
+    // A heart on a YouTube Music song is a like on the account too (when signed in and kept in sync),
+    // done in the background so the heart answers at once; a failure is told to the page.
+    let songs: Vec<PathBuf> = paths.into_iter().filter(|p| redshift_core::util::ytmusic_song_id(p).is_some()).collect();
+    if !songs.is_empty() {
+        let core = state.0.clone();
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            for p in songs {
+                if let Err(e) = core.ytmusic_like(&p, on) {
+                    let _ = handle.emit_to("main", "ytm-like-failed", err(e));
+                    break;
+                }
+            }
+        });
+    }
     n
 }
 // ---- listening history, stats and mixes ----
@@ -1047,6 +1062,43 @@ async fn ytm_sign_in_cookies(state: State<'_, AppState>, text: String) -> CmdRes
     tauri::async_runtime::spawn_blocking(move || core.ytmusic_sign_in_text(&text)).await.map_err(err)?.map_err(err)
 }
 
+// ---- YouTube Music account changes (see net::ytwrite) ----
+
+#[tauri::command]
+async fn ytm_save(state: State<'_, AppState>, playlist_id: String, save: bool) -> CmdResult<()> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_save(&playlist_id, save)).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn ytm_create_playlist(state: State<'_, AppState>, title: String, description: String, privacy: String, paths: Vec<PathBuf>) -> CmdResult<String> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_create_playlist(&title, &description, &privacy, &paths)).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn ytm_delete_playlist(state: State<'_, AppState>, playlist_id: String) -> CmdResult<()> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_delete_playlist(&playlist_id)).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn ytm_rename_playlist(state: State<'_, AppState>, playlist_id: String, title: String, description: Option<String>) -> CmdResult<()> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_rename_playlist(&playlist_id, &title, description.as_deref())).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn ytm_playlist_add(state: State<'_, AppState>, playlist_id: String, paths: Vec<PathBuf>) -> CmdResult<usize> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_playlist_add(&playlist_id, &paths)).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn ytm_playlist_remove(state: State<'_, AppState>, playlist_id: String, songs: Vec<(String, String)>) -> CmdResult<()> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_playlist_remove(&playlist_id, &songs)).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn ytm_follow(state: State<'_, AppState>, channel_id: String, follow: bool) -> CmdResult<()> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.ytmusic_follow(&channel_id, follow)).await.map_err(err)?.map_err(err)
+}
 #[tauri::command]
 fn ytm_sign_out(app: AppHandle, state: State<AppState>) {
     state.0.ytmusic_sign_out();
@@ -1504,7 +1556,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, ytm_sign_in_open, ytm_sign_in_cancel, ytm_account_status, ytm_account, ytm_sign_in_cookies, ytm_sign_out, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
+            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, ytm_sign_in_open, ytm_sign_in_cancel, ytm_account_status, ytm_account, ytm_sign_in_cookies, ytm_sign_out, ytm_save, ytm_create_playlist, ytm_delete_playlist, ytm_rename_playlist, ytm_playlist_add, ytm_playlist_remove, ytm_follow, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
             queue_append, queue_play_next, queue_remove, queue_move, queue_clear, player_state, queue_view,
             get_settings, set_volume, set_muted, set_shuffle, set_repeat, set_crossfade_secs, set_rate, set_replaygain, set_exclusive, set_bit_perfect,
             output_devices, set_output_device,

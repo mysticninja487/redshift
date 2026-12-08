@@ -36,6 +36,7 @@ pub mod ytdlp;
 mod ytnative;
 mod ytprobe;
 pub mod ytm_parse;
+pub mod ytwrite;
 pub mod ytmusic;
 
 use std::collections::VecDeque;

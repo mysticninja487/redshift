@@ -187,6 +187,31 @@ const ytFindSong = (path) => { const id = path.replace(/^ytmusic:\/\//i, ''); co
 const ytGate = () => { if (!S.online.enabled || !S.online.ytmusic) throw new Error('You are offline. Turn on Go online in Settings.'); };
 const YT_CHIPS = ['Relax', 'Energize', 'Party', 'Workout', 'Focus', 'Sleep', 'Commute', 'Romance', 'Feel good', 'Sad'];
 const ytPage = (o) => ({ title: '', subtitle: '', description: '', thumb: '', artists: [], year: null, kind: '', stats: '', play_playlist_id: null, play_video_id: null, sections: [], continuation: null, chips: [], ...o });
+// What a signed-in account adds to the pages: the Library pages, who owns a playlist, follow and save state.
+const ytMine = (i) => ({ ...ytPlaylistCard(i), subtitle: i < 2 ? `Playlist \u2022 ${S.ytAcct?.name ?? 'Me'}` : 'Playlist \u2022 Someone else' });
+function ytAccountPatch({ id }, page) {
+  if (!S.ytAcct) return page;
+  S.ytSaved ??= new Set(); S.ytFollow ??= new Set();
+  const lib = {
+    FEmusic_liked_playlists: () => ytPage({ sections: [ytSection('', [0, 1, 2].map(ytMine))] }),
+    LM: () => ytPage({ kind: 'playlist', title: 'Liked songs', sections: [ytSection('', ytAllSongs.slice(0, 10))] }),
+    FEmusic_liked_albums: () => ytPage({ sections: [ytSection('', [0, 1, 2, 3].map(ytAlbumCard))] }),
+    FEmusic_library_corpus_artists: () => ytPage({ sections: [ytSection('', [0, 1, 2].map(ytArtistCard))] }),
+    FEmusic_history: () => ytPage({ sections: [ytSection('Today', ytAllSongs.slice(3, 8)), ytSection('Yesterday', ytAllSongs.slice(12, 16))] }),
+  }[id];
+  if (lib) return lib();
+  let m;
+  if ((m = /^VLPL(\d)$/.exec(id))) {
+    const mine = Number(m[1]) < 2;
+    page.editable = mine;
+    page.sections.forEach((s) => s.items.forEach((it, n) => { if (it.kind === 'song') it.set_id = `SET${n}`; }));
+    if (!mine) { page.save_id = `PL${m[1]}`; page.saved = S.ytSaved.has(page.save_id); }
+  }
+  if (/^MPREb_\d$/.test(id)) { page.save_id = `OLAK5uy_${id}`; page.saved = S.ytSaved.has(page.save_id); }
+  if (/^UCartist\d$/.test(id)) { page.channel_id = id; page.subscribed = S.ytFollow.has(id); }
+  return page;
+}
+const ytAcct = () => { ytGate(); if (!S.ytAcct) throw new Error('Sign in to YouTube Music first (Settings > Online > YouTube Music > Account)'); };
 const ytSection = (title, items, extra = {}) => ({ title, items, more: null, continuation: null, ...extra });
 const YT_TOOLS = { ytdlp_version: '2026.10.28', deno_version: '2.1.4', folder: 'C:\\Users\\you\\AppData\\Roaming\\Redshift\\tools' };
 
@@ -451,7 +476,7 @@ const cmds = {
   sleep_status: () => sleepStatus(),
   listening_totals: ({ ranges }) => ranges.map(([a, b]) => { const rows = heardIn(a, b); return { secs: rows.reduce((n, x) => n + x.secs, 0), plays: rows.reduce((n, x) => n + x.plays, 0) }; }),
   listening_report: ({ from, to, tzOffsetMin }) => listeningReport(from, to, tzOffsetMin),
-  app_info: () => ({ version: '0.7.22', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
+  app_info: () => ({ version: '0.7.23', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
   open_data_folder: () => null,
   song_info: ({ path }) => {
     const t = tracks.find((x) => x.path === path); if (!t) throw new Error('That file isn\u2019t there any more');
@@ -540,7 +565,7 @@ const cmds = {
     if (!S.online.enabled) throw 'online features are turned off';
     NET_LOG.unshift({ time: Math.floor(Date.now() / 1000), purpose: 'Update check', host: 'api.github.com', url: 'https://api.github.com/repos/mysticninja487/redshift/releases/latest', status: 200, bytes: 1180, cached: false, error: null });
     await new Promise((r) => setTimeout(r, 300));
-    return globalThis.__mockUpdate ?? { current: '0.7.22', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
+    return globalThis.__mockUpdate ?? { current: '0.7.23', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
   },
   download_update: async ({ asset }) => { for (let i = 1; i <= 10; i++) { emit('update-progress', { done: asset.size * i / 10, total: asset.size }); await new Promise((r) => setTimeout(r, 120)); } return '/mock/updates/' + asset.name; },
   install_update: () => { globalThis.__mockInstalled = true; },
@@ -604,7 +629,13 @@ const cmds = {
     else add(filter[0].toUpperCase() + filter.slice(1), { albums, artists, playlists: lists }[filter] ?? []);
     return ytPage({ sections });
   },
-  ytmusic_page: ({ id, params }) => {
+  ytmusic_page: (a) => ytAccountPatch(a, cmds.ytmusic_page_base(a)),
+  ytm_save: ({ playlistId, save }) => { ytAcct(); S.ytSaved ??= new Set(); save ? S.ytSaved.add(playlistId) : S.ytSaved.delete(playlistId); },
+  ytm_follow: ({ channelId, follow }) => { ytAcct(); S.ytFollow ??= new Set(); follow ? S.ytFollow.add(channelId) : S.ytFollow.delete(channelId); },
+  ytm_create_playlist: ({ title }) => { ytAcct(); if (!title.trim()) throw new Error('a playlist needs a name'); return 'PLnew1234'; },
+  ytm_delete_playlist: () => { ytAcct(); }, ytm_rename_playlist: () => { ytAcct(); }, ytm_playlist_remove: () => { ytAcct(); },
+  ytm_playlist_add: ({ paths }) => { ytAcct(); return paths.filter((x) => x.startsWith('ytmusic://')).length || (() => { throw new Error('only songs from YouTube Music can go into a YouTube Music playlist'); })(); },
+  ytmusic_page_base: ({ id, params }) => {
     ytGate();
     if (id === 'FEmusic_home' && params) { const k = Number(String(params).replace(/\D/g, '')) || 0; return ytPage({ chips: YT_CHIPS.map((t, n) => ({ title: t, params: `mood${n}`, selected: `mood${n}` === params })), sections: [ytSection(`${YT_CHIPS[k]} picks`, ytAllSongs.filter((_, j) => (j + k) % 4 === 0).slice(0, 10)), ytSection(`${YT_CHIPS[k]} playlists`, [0, 1, 2, 3].map(ytPlaylistCard))] }); }
     if (id === 'FEmusic_home') return ytPage({ chips: YT_CHIPS.map((t, n) => ({ title: t, params: `mood${n}`, selected: false })), sections: [ytSection('Quick picks', ytAllSongs.filter((_, k) => k % 5 === 0).slice(0, 12)), ytSection('Albums for you', [0, 1, 2, 3, 4, 5].map(ytAlbumCard)), ytSection('Mixed for you', [0, 1, 2, 3].map(ytPlaylistCard)), ytSection('Artists you may like', [0, 1, 2, 3, 4].map(ytArtistCard))] });

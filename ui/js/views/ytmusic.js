@@ -14,10 +14,14 @@ import { button } from '../ui/controls.js';
 import { icon } from '../ui/icons.js';
 import { showMenu } from '../ui/menu.js';
 import { trackMenuItems } from '../ui/trackmenu.js';
+import { confirmDialog, promptText } from '../ui/dialog.js';
+import { ytAccount } from '../ytaccount.js';
 
 const TABS = [['home', 'Home'], ['explore', 'Explore']];
 const FILTERS = [['', 'All'], ['songs', 'Songs'], ['videos', 'Videos'], ['albums', 'Albums'], ['artists', 'Artists'], ['playlists', 'Playlists']];
 const PAGE_ID = { home: 'FEmusic_home', explore: 'FEmusic_explore' };
+/** The Library tab (needs a sign-in): its parts and the service page each one is. */
+const LIB = [['playlists', 'Playlists', 'FEmusic_liked_playlists'], ['songs', 'Liked songs', 'LM'], ['albums', 'Albums', 'FEmusic_liked_albums'], ['artists', 'Artists', 'FEmusic_library_corpus_artists'], ['history', 'History', 'FEmusic_history']];
 const SHELF_SHOWN = 8;
 
 const songPath = (id) => `ytmusic://${id}`;
@@ -28,7 +32,7 @@ const msg = (e) => String(e?.message ?? e);
 const names = (refs) => (refs ?? []).map((r) => r.name).join(', ');
 
 export function mountYtmusic(root) {
-  let tab = 'home', filter = '', text = '';
+  let tab = 'home', filter = '', text = '', libTab = 'playlists';
   /** The Home chip that is on (its params), and the chips the plain Home page offered. */
   let mood = '', homeChips = [];
   /** What the screen shows: a tab's own page, or pages opened from it (newest last). */
@@ -48,11 +52,11 @@ export function mountYtmusic(root) {
 
   // ---- loading ----
 
-  const keyOf = (c) => (c.kind === 'search' ? `s|${text}|${filter}` : c.kind === 'tab' ? `t|${tab}|${tab === 'home' ? mood : ''}` : `p|${c.id}|${c.params ?? ''}`);
+  const keyOf = (c) => (c.kind === 'search' ? `s|${text}|${filter}` : c.kind === 'tab' ? `t|${tab}|${tab === 'home' ? mood : tab === 'library' ? libTab : ''}` : `p|${c.id}|${c.params ?? ''}`);
 
   async function fetchFor(c) {
     if (c.kind === 'search') return api.ytmusicSearch(text, filter || null);
-    if (c.kind === 'tab') return api.ytmusicPage(PAGE_ID[tab], tab === 'home' && mood ? mood : null);
+    if (c.kind === 'tab') return api.ytmusicPage(tab === 'library' ? LIB.find((l) => l[0] === libTab)[2] : PAGE_ID[tab], tab === 'home' && mood ? mood : null);
     return api.ytmusicPage(c.id, c.params ?? null);
   }
 
@@ -147,6 +151,65 @@ export function mountYtmusic(root) {
     } catch (e) { toast(msg(e), 'error'); }
   }
 
+  // ---- the account: library, playlists, following ----
+
+  /** The person's playlists (kept for a minute), for "Add to YouTube Music playlist". */
+  let mine = null;
+  async function myPlaylists() {
+    if (!ytAccount.signedIn) return [];
+    if (mine && Date.now() - mine.at < 60000) return mine.lists;
+    const page = await api.ytmusicPage('FEmusic_liked_playlists');
+    const all = page.sections.flatMap((s) => s.items).filter((i) => i.kind === 'playlist' && i.id !== 'LM' && i.id !== 'SE');
+    const name = ytAccount.account?.name;
+    const owned = name ? all.filter((i) => (i.subtitle ?? '').includes(name)) : [];
+    mine = { at: Date.now(), lists: owned.length ? owned : all };
+    return mine.lists;
+  }
+  /** Something about the account changed: what was kept is stale. */
+  const changedAccount = () => { mine = null; cache.clear(); if (view) view.el = null; };
+  const attempt = async (fn, done) => { try { await fn(); if (done) toast(done); return true; } catch (e) { toast(msg(e), 'error'); return false; } };
+
+  async function newPlaylist(paths = []) {
+    const title = await promptText('New YouTube Music playlist', { ok: 'Create', placeholder: 'Name' });
+    if (!title) return;
+    if (await attempt(() => api.ytmCreatePlaylist(title, '', 'PRIVATE', paths), `Made \u201c${title}\u201d (private)`)) { changedAccount(); if (tab === 'library' && !stack.length) load(true); }
+  }
+  const addToPlaylist = (list, paths) => attempt(async () => { const n = await api.ytmPlaylistAdd(list.id, paths); toast(`Added ${n === 1 ? 'the song' : `${n} songs`} to \u201c${list.title}\u201d`); }).then(() => { cache.delete(`p|${list.id}|`); });
+  async function ytPlaylistMenuItem(paths) {
+    let lists = [];
+    try { lists = await myPlaylists(); } catch { /* the rest of the menu still works */ }
+    return { label: 'Add to YouTube Music playlist', submenu: [{ label: 'New playlist\u2026', onClick: () => newPlaylist(paths) }, ...(lists.length ? [{ sep: true }] : []), ...lists.slice(0, 30).map((l) => ({ label: l.title, onClick: () => addToPlaylist(l, paths) }))] };
+  }
+
+  async function removeFromPlaylist(c, it) {
+    if (await attempt(() => api.ytmPlaylistRemove(c.id, [[it.id, it.set_id]]), 'Removed from the playlist')) { cache.clear(); load(true); }
+  }
+  async function renamePlaylist(c, page) {
+    const title = await promptText('Rename playlist', { value: page.title, ok: 'Save' });
+    if (title && title !== page.title && await attempt(() => api.ytmRenamePlaylist(c.id, title), 'Renamed')) { page.title = title; c.title = title; changedAccount(); render(); }
+  }
+  async function deletePlaylist(c, page) {
+    if (!(await confirmDialog('Delete this playlist?', `\u201c${page.title}\u201d will be deleted from your YouTube Music account. This cannot be undone.`, { ok: 'Delete' }))) return;
+    if (await attempt(() => api.ytmDeletePlaylist(c.id), 'Playlist deleted')) { stack.pop(); changedAccount(); load(true); }
+  }
+  async function toggleSaved(page) {
+    const to = !page.saved;
+    if (await attempt(() => api.ytmSave(page.save_id, to), to ? 'Saved to your library' : 'Removed from your library')) { page.saved = to; changedAccount(); render(); }
+  }
+  async function toggleFollow(page) {
+    const to = !page.subscribed;
+    if (await attempt(() => api.ytmFollow(page.channel_id, to), to ? 'Following' : 'No longer following')) { page.subscribed = to; changedAccount(); render(); }
+  }
+  /** The buttons a signed-in person gets on a page: save, follow, or change their own playlist. */
+  function accountButtons(c, page) {
+    if (!ytAccount.signedIn) return [];
+    const out = [];
+    if (page.editable && c.kind === 'page') out.push(button('Rename', () => renamePlaylist(c, page)), button('Delete', () => deletePlaylist(c, page)));
+    else if (page.save_id) out.push(button(page.saved ? 'Remove from library' : 'Save to library', () => toggleSaved(page), { iconName: 'heart' }));
+    if (page.channel_id) out.push(button(page.subscribed ? 'Following' : 'Follow', () => toggleFollow(page)));
+    return out;
+  }
+
   // ---- pieces ----
 
   function cover(thumb, id, cls = 'lib-cover', px = COVER.card) {
@@ -171,6 +234,11 @@ export function mountYtmusic(root) {
           { label: 'Start radio', onClick: () => startRadio(it) });
         if (it.artists?.[0]?.id) items.push({ label: `Go to ${it.artists[0].name}`, onClick: () => gotoRef(it.artists[0]) });
         if (it.album?.id) items.push({ label: 'Go to album', onClick: () => gotoRef(it.album) });
+        if (ytAccount.signedIn) {
+          items.push({ sep: true }, await ytPlaylistMenuItem([songPath(it.id)]));
+          const c = current();
+          if (view?.page?.editable && it.set_id && c.kind === 'page') items.push({ label: 'Remove from this playlist', onClick: () => removeFromPlaylist(c, it) });
+        }
         items.push({ sep: true });
         showMenu([...items, ...(await trackMenuItems([songPath(it.id)]))], ev.clientX, ev.clientY);
         return;
@@ -225,7 +293,7 @@ export function mountYtmusic(root) {
   function shelf(s, page, c) {
     if (!s.items.length) return null;
     const songs = s.items.filter(isSong), mostly = songs.length >= s.items.length / 2;
-    const inList = page.kind === 'album' || page.kind === 'playlist';
+    const inList = page.kind === 'album' || page.kind === 'playlist' || (c.kind === 'tab' && tab === 'library' && (libTab === 'songs' || libTab === 'history'));
     const head = h('div', { class: 'yt-shelf-head' }, s.title ? h('h2', { class: 'yt-shelf-title', translate: 'no' }, s.title) : null,
       s.more ? button('Show all', () => { stack.push({ kind: 'page', id: s.more.browse_id, params: s.more.params, title: s.title }); load(); }, { cls: 'crumb' }) : null);
     let bodyEl;
@@ -269,7 +337,8 @@ export function mountYtmusic(root) {
         h('div', { class: 'detail-actions' },
           button('Shuffle', () => playPage(c, page, 'shuffle'), { cls: 'primary', iconName: 'shuffle' }),
           button('Radio', () => playPage(c, page, 'play'), { iconName: 'radio' }),
-          button('Add to queue', () => playPage(c, page, 'queue'), { iconName: 'queue' }))),
+          button('Add to queue', () => playPage(c, page, 'queue'), { iconName: 'queue' }),
+          ...accountButtons(c, page))),
       page.description ? h('p', { class: 'yt-hero-desc', translate: 'no' }, page.description) : null);
   }
 
@@ -298,7 +367,8 @@ export function mountYtmusic(root) {
         h('div', { class: 'detail-actions' },
           button(round ? 'Play radio' : 'Play', () => playPage(c, page, 'play'), { cls: 'primary', iconName: 'play' }),
           button('Shuffle', () => playPage(c, page, 'shuffle'), { iconName: 'shuffle' }),
-          button('Add to queue', () => playPage(c, page, 'queue'), { iconName: 'queue' }))));
+          button('Add to queue', () => playPage(c, page, 'queue'), { iconName: 'queue' }),
+          ...accountButtons(c, page))));
   }
 
   // ---- screens ----
@@ -312,7 +382,7 @@ export function mountYtmusic(root) {
 
   function tabs() {
     return h('div', { class: 'yt-tabs', role: 'tablist', 'aria-label': 'YouTube Music' },
-      TABS.map(([id, label]) => h('button', { class: 'yt-tab', type: 'button', role: 'tab', 'aria-selected': String(!text && tab === id && !stack.length), onclick: () => { tab = id; text = ''; search.value = ''; stack = []; load(); } }, label)));
+      (ytAccount.signedIn ? [...TABS, ['library', 'Library']] : TABS).map(([id, label]) => h('button', { class: 'yt-tab', type: 'button', role: 'tab', 'aria-selected': String(!text && tab === id && !stack.length), onclick: () => { tab = id; text = ''; search.value = ''; stack = []; load(); } }, label)));
   }
 
   /** The mood chips of Home. Choosing one loads Home for that mood; choosing it again goes back. */
@@ -320,6 +390,14 @@ export function mountYtmusic(root) {
     if (tab !== 'home' || !homeChips.length) return null;
     return h('div', { class: 'yt-chips', role: 'group', 'aria-label': 'Mood' },
       homeChips.map((c) => h('button', { class: 'yt-chip', type: 'button', 'aria-pressed': String(mood === c.params), onclick: () => { mood = mood === c.params ? '' : c.params; load(); } }, c.title)));
+  }
+
+  /** The parts of the Library, and a button to make a playlist. */
+  function libChips() {
+    if (tab !== 'library' || !ytAccount.signedIn) return null;
+    return h('div', { class: 'yt-chips', role: 'group', 'aria-label': 'Library' },
+      LIB.map(([id, label]) => h('button', { class: 'yt-chip', type: 'button', 'aria-pressed': String(libTab === id), onclick: () => { libTab = id; load(); } }, label)),
+      libTab === 'playlists' ? button('New playlist', () => newPlaylist(), { cls: 'yt-chip', iconName: 'plus' }) : null);
   }
 
   function filters() {
@@ -377,7 +455,7 @@ export function mountYtmusic(root) {
     const keep = body.scrollTop;
     if (!ready()) { body.replaceChildren(gate()); return; }
     const c = current(), inTab = c.kind === 'tab';
-    const bar = [setupBanner(), c.kind === 'search' ? filters() : inTab || !stack.length ? tabs() : null, inTab ? chips() : null];
+    const bar = [setupBanner(), c.kind === 'search' ? filters() : inTab || !stack.length ? tabs() : null, inTab ? chips() : null, inTab ? libChips() : null];
     let main;
     if (!view || view.status === 'loading') main = skeleton();
     else if (view.status === 'error') main = h('div', { class: 'rd-note is-error' }, h('p', null, `Could not reach YouTube Music: ${view.error}`), button('Try again', () => load(true)));
@@ -395,8 +473,9 @@ export function mountYtmusic(root) {
     const now = `${a.signedIn}|${a.account?.handle ?? ''}`;
     if (acctWas === null) { acctWas = now; return; }
     if (now === acctWas) return;
-    acctWas = now; cache.clear(); homeChips = []; // Home and the shelves are personal once signed in
-    if (ready() && view) load(true);
+    acctWas = now; cache.clear(); homeChips = []; mine = null; // Home and the shelves are personal once signed in
+    if (!a.signedIn && tab === 'library') { tab = 'home'; stack = []; }
+    if (ready() && view) load(true); else render();
   });
   on('player', settled);
   on('favs', settled);

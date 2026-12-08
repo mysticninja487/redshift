@@ -20,7 +20,18 @@
 .i-empty { display: grid; gap: 12px; justify-items: start; color: var(--fg2); margin-top: 6px; }
 .panel.is-idle .i-title { color: var(--fg2); }
 .slot[data-slot="left"] .info, .slot[data-slot="right"] .info { flex-direction: column; align-items: flex-start; }
-.slot[data-slot="left"] .info .i-cover, .slot[data-slot="right"] .info .i-cover { width: 100%; height: auto; aspect-ratio: 1; }
+/* the small cover in a side column: as wide as the column, or the size set in Settings (--ic), never wider */
+.slot[data-slot="left"] .info .i-cover, .slot[data-slot="right"] .info .i-cover { width: var(--ic, 100%); max-width: 100%; height: auto; aspect-ratio: 1; }
+.info[data-measure] .i-cover, .info[data-cover-fit="hide"] .i-cover { display: none; }
+/* too tall for its column: the details become a row of chips, then the number and title shrink */
+.info[data-squeeze="1"] .i-tech, .info[data-squeeze="2"] .i-tech { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 8px; width: auto; }
+.info[data-squeeze="1"] .i-tech li, .info[data-squeeze="2"] .i-tech li { border: var(--bw) solid var(--line); border-radius: var(--r-btn); padding: 2px 8px; min-width: 0; justify-self: auto; font-size: .64rem; }
+.info[data-squeeze="2"] .i-title { -webkit-line-clamp: 2; font-size: 1.25rem; }
+.info[data-squeeze="2"] .i-pos { font-size: 1.5rem; padding-bottom: 0; }
+.info[data-squeeze="2"], .info[data-squeeze="3"], .info[data-squeeze="4"] { gap: 6px; }
+/* a very short box: the details go first, then the album */
+.info[data-squeeze="3"] .i-tech, .info[data-squeeze="4"] .i-tech, .info[data-squeeze="4"] .i-album { display: none; }
+.info[data-squeeze="3"] .i-title, .info[data-squeeze="4"] .i-title { -webkit-line-clamp: 1; font-size: 1.1rem; }
 
 /* ---------- covers ---------- */
 .cover-img { width: 100%; height: 100%; object-fit: cover; position: absolute; inset: 0; opacity: 0; transition: opacity .35s; }

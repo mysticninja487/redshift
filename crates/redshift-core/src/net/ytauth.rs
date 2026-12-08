@@ -420,6 +420,10 @@ impl Net {
         }
     }
 
+    pub fn ytm_assume_signed_in_for_tests(&self, cookies: &str) {
+        *self.ytm.auth.write() = Some(YtAuth::from_text(cookies).unwrap());
+    }
+
     /// Forgets the session, in memory and on disk.
     pub fn ytm_sign_out(&self) {
         *self.ytm.auth.write() = None;

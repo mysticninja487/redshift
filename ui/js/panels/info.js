@@ -57,9 +57,53 @@ export function mount(el) {
     if (st) await setStationFavourite(st, !isFavStation(st.url));
   }
 
+  // In a side column the panel has to fit the column's height: it never cuts text off. If it is too tall, the
+  // details become a row of chips, then the title and number shrink; the small cover takes the room that is left
+  // (Auto), or the size chosen in Settings, and goes only when there is no room for even a small one.
+  const infoEl = el.querySelector('.info'), SIZES = { small: 88, medium: 150, large: Infinity };
+  let fitKey = '', watched = null;
+  function fit(force = false) {
+    const slot = el.closest('.slot');
+    const mode = get('info.coverSize') ?? 'auto';
+    if (slot && slot !== watched) { watched = slot; ro.observe(slot); }
+    if (!slot || !slot.clientHeight) { if (infoEl.dataset.squeeze || fitKey) { delete infoEl.dataset.squeeze; delete infoEl.dataset.coverFit; infoEl.style.removeProperty('--ic'); fitKey = ''; } return; }
+    const keyOf = () => [slot.clientHeight, infoEl.clientWidth, title.textContent, artist.textContent, techKey, albumKey, mode, !!get('info.cover'), !!get('info.format')].join('|');
+    if (!force && keyOf() === fitKey) return;
+    // The room is what the column, and any box inside it that clips, can show.
+    let room = Infinity;
+    for (let a = infoEl.parentElement; a; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      if (a === slot || cs.overflowY !== 'visible') room = Math.min(room, a.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom));
+      if (a === slot) break;
+    }
+    room -= 10; // a little clear space under the last line
+    const column = getComputedStyle(infoEl).flexDirection === 'column';
+    const colW = infoEl.clientWidth, gap = parseFloat(getComputedStyle(infoEl).rowGap) || 0, wantCover = column && !!get('info.cover');
+    infoEl.dataset.measure = '1'; delete infoEl.dataset.coverFit; infoEl.style.removeProperty('--ic');
+    let avail = 0, lvl = 0;
+    const fixed = mode === 'auto' ? 0 : Math.min(SIZES[mode] ?? colW, colW);
+    for (; lvl <= 4; lvl++) {
+      infoEl.dataset.squeeze = String(lvl);
+      avail = room - infoEl.offsetHeight - (column ? gap : 0);
+      const need = !wantCover ? 0 : mode === 'auto' ? Math.min(colW, 120) : fixed;
+      if (column ? avail >= need : infoEl.offsetHeight <= room) break;
+    }
+    delete infoEl.dataset.measure;
+    if (!column && get('info.cover') && colW < 300) infoEl.dataset.coverFit = 'hide'; // a row too narrow for a cover and its text
+    if (wantCover) {
+      const size = mode === 'auto' ? Math.min(colW, avail) : Math.min(fixed, Math.max(avail, 0));
+      if (size < 64) infoEl.dataset.coverFit = 'hide'; else infoEl.style.setProperty('--ic', `${Math.floor(size)}px`);
+    }
+    fitKey = keyOf();
+  }
+  const ro = new ResizeObserver(() => fit());
+  ro.observe(el);
+  L.add(() => ro.disconnect());
+
   // The panel is drawn on every position update; the lines are only rebuilt when their words change.
   let albumKey = null, techKey = null;
-  function render() {
+  function render() { draw(); fit(); }
+  function draw() {
     const t = state.track, idle = !t, live = !idle && isLive();
     el.classList.toggle('is-idle', idle);
     art.el.hidden = !get('info.cover');

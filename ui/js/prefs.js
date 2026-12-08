@@ -19,7 +19,7 @@ export const BASE = {
   viz: { main: 'bars', side: 'bars', color: 'accent', fps: 60, opts: {} },
   seek: { style: 'line', times: true },
   lyrics: { size: 1, align: 'left', dim: 0.4, blur: 0, words: true },
-  info: { format: true, replaygain: true, cover: false },
+  info: { format: true, replaygain: true, cover: false, coverSize: 'auto' },
   transport: { volume: 'slider', mute: true },
   decor: true,
   layout: { slots: { top: [], left: [], stage: ['hero'], right: [], bottom: [] }, sizes: { left: 320, right: 340, top: 0, bottom: 0 }, flip: false },

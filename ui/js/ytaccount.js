@@ -67,5 +67,6 @@ export function initYtAccount() {
       else if (p?.state === 'error') ytAccount.error = String(p.detail ?? 'The sign-in did not work.');
       changed();
     });
+    listen('ytm-like-failed', (msg) => toast(`The like could not be sent to YouTube Music: ${msg}`, 'error'));
   } catch (e) { console.warn(e); }
 }

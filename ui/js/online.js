@@ -9,7 +9,7 @@ import { state } from './state.js';
 import { confirmDialog } from './ui/dialog.js';
 import { laterVersion, showUpdateDialog } from './ui/updatedialog.js';
 
-export const ONLINE_DEFAULTS = { enabled: false, radio: true, server: true, archive: true, ytmusic: false, lyrics: true, auto_lyrics: true, lyrics_provider: 'auto', updates: true };
+export const ONLINE_DEFAULTS = { enabled: false, radio: true, server: true, archive: true, ytmusic: false, ytmusic_history: false, ytmusic_sync_likes: true, lyrics: true, auto_lyrics: true, lyrics_provider: 'auto', updates: true };
 
 /** The online switches as saved (the main one is off until the user turns it on). */
 export const online = () => ({ ...ONLINE_DEFAULTS, ...(state.settings?.online ?? {}) });

@@ -211,6 +211,84 @@ impl App {
         self.net.ytm_sign_out();
     }
 
+    // ---- changes to the account: ratings, library, playlists, following, history ----
+
+    /// Likes a song (or takes the like back) on the person's account. Quietly does nothing for a
+    /// song that is not from YouTube Music, and when "keep likes in sync" is off.
+    pub fn ytmusic_like(&self, path: &Path, like: bool) -> Result<()> {
+        let Some(id) = ytmusic_song_id(path) else { return Ok(()) };
+        if !self.online().ytmusic_sync_likes || !self.net.ytm_signed_in() {
+            return Ok(());
+        }
+        self.ytmusic_gate()?;
+        self.net.ytm_rate_song(&id, if like { crate::net::ytwrite::Rating::Like } else { crate::net::ytwrite::Rating::None })
+    }
+
+    /// Saves an album or playlist to the library, or takes it out.
+    pub fn ytmusic_save(&self, playlist_id: &str, save: bool) -> Result<()> {
+        self.ytmusic_gate()?;
+        self.net.ytm_save_playlist(playlist_id, save)
+    }
+
+    fn song_ids(paths: &[PathBuf]) -> Vec<String> {
+        paths.iter().filter_map(|p| ytmusic_song_id(p)).collect()
+    }
+
+    /// Makes a playlist on the account and returns its id. `paths` are songs to start it with
+    /// (only YouTube Music songs can go in).
+    pub fn ytmusic_create_playlist(&self, title: &str, description: &str, privacy: &str, paths: &[PathBuf]) -> Result<String> {
+        self.ytmusic_gate()?;
+        self.net.ytm_create_playlist(title, description, privacy, &Self::song_ids(paths))
+    }
+
+    pub fn ytmusic_delete_playlist(&self, playlist_id: &str) -> Result<()> {
+        self.ytmusic_gate()?;
+        self.net.ytm_delete_playlist(playlist_id)
+    }
+
+    pub fn ytmusic_rename_playlist(&self, playlist_id: &str, title: &str, description: Option<&str>) -> Result<()> {
+        self.ytmusic_gate()?;
+        self.net.ytm_rename_playlist(playlist_id, title, description)
+    }
+
+    /// Adds songs to a playlist of the account. Songs that are not from YouTube Music are left out,
+    /// and the answer says how many were.
+    pub fn ytmusic_playlist_add(&self, playlist_id: &str, paths: &[PathBuf]) -> Result<usize> {
+        self.ytmusic_gate()?;
+        let ids = Self::song_ids(paths);
+        if ids.is_empty() {
+            return Err(Error::Network("only songs from YouTube Music can go into a YouTube Music playlist".into()));
+        }
+        self.net.ytm_add_to_playlist(playlist_id, &ids)?;
+        Ok(ids.len())
+    }
+
+    /// Takes songs out of a playlist of the account: `(video id, the playlist's id for that place)`.
+    pub fn ytmusic_playlist_remove(&self, playlist_id: &str, songs: &[(String, String)]) -> Result<()> {
+        self.ytmusic_gate()?;
+        self.net.ytm_remove_from_playlist(playlist_id, songs)
+    }
+
+    /// Follows an artist, or stops.
+    pub fn ytmusic_follow(&self, channel_id: &str, follow: bool) -> Result<()> {
+        self.ytmusic_gate()?;
+        self.net.ytm_subscribe(channel_id, follow)
+    }
+
+    /// A song counted as played: when the person asked for it, tells YouTube Music (in the
+    /// background), so it shows in their history there.
+    pub(super) fn ytmusic_listened(&self, path: &Path) {
+        let Some(id) = ytmusic_song_id(path) else { return };
+        let o = self.online();
+        if !o.enabled || !o.ytmusic || !o.ytmusic_history || !self.net.ytm_signed_in() {
+            return;
+        }
+        let net = self.net.clone();
+        std::thread::spawn(move || {
+            let _ = net.ytm_report_listen(&id);
+        });
+    }
+
     fn remember_ytmusic(&self, songs: impl IntoIterator<Item = YtSong>) {
         let mut st = self.ytm.lock();
         for s in songs {
@@ -661,6 +739,26 @@ mod tests {
 
     fn on(app: &App, yt: bool) {
         app.set_online(OnlineSettings { enabled: true, ytmusic: yt, ..OnlineSettings::default() });
+    }
+
+    #[test]
+    fn account_changes_need_the_switches_a_sign_in_and_real_youtube_music_songs() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = open(dir.path());
+        let song = ytmusic_song_path("dQw4w9WgXcQ");
+        // off, or not signed in: a heart press is only local, never an error
+        assert!(app.ytmusic_like(&song, true).is_ok());
+        on(&app, true);
+        assert!(app.ytmusic_like(&song, true).is_ok(), "not signed in: nothing sent");
+        assert!(app.ytmusic_like(Path::new("/music/a.flac"), true).is_ok(), "not a YouTube Music song");
+        // the playlist calls say what is missing
+        assert!(app.ytmusic_create_playlist("x", "", "PRIVATE", &[]).unwrap_err().to_string().contains("Sign in"));
+        assert!(app.ytmusic_playlist_add("PLabc", &[PathBuf::from("/music/a.flac")]).unwrap_err().to_string().contains("only songs from YouTube Music"));
+        assert!(app.ytmusic_follow("UCabcdefghijklmnop", true).unwrap_err().to_string().contains("Sign in"));
+        app.set_online(OnlineSettings { enabled: false, ytmusic: true, ..OnlineSettings::default() });
+        assert!(matches!(app.ytmusic_delete_playlist("PLabc"), Err(Error::Offline)));
+        // history reporting is off by default and needs a sign-in as well
+        assert!(!OnlineSettings::default().ytmusic_history && OnlineSettings::default().ytmusic_sync_likes);
     }
 
     #[test]
