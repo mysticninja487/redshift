@@ -48,8 +48,9 @@ const DEBUG_KEEP: u64 = 24;
 const BLOCKED_MARK: &str = "direct-refused";
 /// The same for addresses from Redshift's own song lookup (no yt-dlp).
 const NATIVE_MARK: &str = "native-refused";
-/// How long the own lookup stays off after trouble before it is tried again.
-const NATIVE_RETRY_SECS: u64 = 180;
+/// How long the own lookup stays off after trouble before it is tried again (a short while: every song
+/// meanwhile takes yt-dlp, 6 to 19 s, so a long pause costs far more than another try).
+const NATIVE_RETRY_SECS: u64 = 20;
 
 /// What yt-dlp found out about a song's audio.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +107,8 @@ pub(super) struct State {
     pub first_blocks: Mutex<std::collections::HashMap<String, (Vec<u8>, Option<u64>, String)>>,
     /// When the person last started a song (for the time from the click to the sound).
     pub clicked: Mutex<Option<std::time::Instant>>,
+    /// Steps on the way from that click to the first sound.
+    pub steps: Mutex<Vec<String>>,
     /// Whoever tries the own lookup first holds this, so the others wait for the answer.
     pub native_gate: Mutex<()>,
     /// The audio server wants the lookup client's own User-Agent rather than a browser's.
@@ -237,14 +240,27 @@ impl Net {
     /// Asks the audio server directly again (the person pressed the test button, or yt-dlp was updated).
     /// The person just started a song: remember when, to say in the log how long it took to start.
     pub fn ytm_mark_click(&self) {
+        self.ytm.steps.lock().clear();
         *self.ytm.clicked.lock() = Some(std::time::Instant::now());
     }
 
-    /// A song started: writes how long it took after the click (once per click).
+    /// A step on the way from the click to the first sound ("the player began opening it", "its address was ready"),
+    /// with the time since the click, so the log says where the seconds went. Only the first few of a click are kept.
+    pub(super) fn ytm_step(&self, what: &str) {
+        let Some(t) = *self.ytm.clicked.lock() else { return };
+        let mut steps = self.ytm.steps.lock();
+        if steps.len() < 6 {
+            steps.push(format!("{what} {:.1} s", t.elapsed().as_secs_f32()));
+        }
+    }
+
+    /// A song started: writes how long it took after the click (once per click), and the steps on the way.
     pub fn ytm_report_start(&self) {
         if let Some(t) = self.ytm.clicked.lock().take() {
+            let steps = std::mem::take(&mut *self.ytm.steps.lock());
             if t.elapsed().as_secs() < 30 {
-                self.record_ytm_public(&format!("YouTube Music: the song started {:.1} s after the click", t.elapsed().as_secs_f32()), "https://music.youtube.com/", None, None);
+                let detail = if steps.is_empty() { String::new() } else { format!(" ({})", steps.join(", ")) };
+                self.record_ytm_public(&format!("YouTube Music: the song started {:.1} s after the click{detail}", t.elapsed().as_secs_f32()), "https://music.youtube.com/", None, None);
             }
         }
     }
@@ -550,8 +566,14 @@ impl Net {
     /// later songs are only looked up and streamed, with nothing saved.
     pub fn ytm_stream_open(&self, id: &str, range: Option<(u64, u64)>, log: bool) -> Result<ServerBody> {
         self.require_ytm()?;
+        if range.map_or(true, |(a, _)| a == 0) {
+            self.ytm_step("player opens it at");
+        }
         // Redshift's own one-request lookup first: about a second, with yt-dlp only as the fallback.
         if let Some(body) = self.ytm_open_native(id, range, log)? {
+            if range.map_or(true, |(a, _)| a == 0) {
+                self.ytm_step("first bytes at");
+            }
             return Ok(body);
         }
         if !self.ytm.blocked.load(Ordering::Relaxed) && self.ytm.direct_works.load(Ordering::Relaxed) {

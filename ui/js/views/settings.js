@@ -16,7 +16,7 @@ import { state } from '../state.js';
 import { tokens } from '../theme.js';
 import * as Col from '../color.js';
 import { ago, clear, clone, getPath, h, toast } from '../util.js';
-import { cancelSignIn, checkAccount, signIn, signInWithCookies, signOut, ytAccount } from '../ytaccount.js';
+import { cancelSignIn, checkAccount, signIn, signInWithCookies, signOut, syncNow, ytAccount } from '../ytaccount.js';
 import { askToEnableYoutube, askToGoOnline, checkForUpdates, online, openUpdateDialog, setOnline, updateStatus } from '../online.js';
 import { changedKeys } from './changes.js';
 import { VIZ, getViz, vizOptions } from '../viz/index.js';
@@ -587,7 +587,9 @@ export function mountSettings(root) {
         ytAccount.error ? h('p', { class: 'rd-note is-error' }, ytAccount.error) : null,
         h('div', { class: 'set-row set-actions' },
           ytAccount.signedIn ? button('Sign out', signOut) : ytAccount.busy ? button('Cancel', cancelSignIn) : button('Sign in', signIn, { cls: 'primary' }),
-          ytAccount.signedIn ? button('Check the sign-in', checkAccount) : null),
+          ytAccount.signedIn ? button('Check the sign-in', checkAccount) : null,
+          ytAccount.signedIn ? button(ytAccount.syncing ? 'Syncing\u2026' : 'Sync now', syncNow, { iconName: 'refresh' }) : null),
+        ytAccount.signedIn ? h('p', { class: 'hint' }, ytAccount.lastSync ? `Likes last synced ${ago(ytAccount.lastSync)}.` : 'Likes not synced yet.') : null,
         ytAccount.signedIn ? null : h('details', { class: 'yt-paste' }, h('summary', null, 'Paste cookies instead'),
           h('p', { class: 'hint' }, 'If the window cannot sign in, copy the Cookie line of a request to music.youtube.com from a browser you are signed in with (developer tools, Network tab) and paste it here.'), paste, pasteBtn)].filter(Boolean));
     };
@@ -606,7 +608,7 @@ export function mountSettings(root) {
         h('h4', { class: 'set-sub' }, 'Account'),
         h('p', { class: 'hint' }, 'Signing in gives you your own Home, library and playlists. It happens on Google\u2019s own page in a separate window: Redshift never sees your password. Afterwards it keeps the sign-in cookies that page set, sealed by Windows so only your Windows user can open them, and sends them only to music.youtube.com. Sign out removes them. Google may not welcome sign-ins from apps it does not know, so use an account you can afford to lose rather than your main one.'),
         acctBox,
-        flag('ytmusic_sync_likes', 'Keep likes in sync', 'The heart on a YouTube Music song also likes it on your account, and taking the heart off takes the like back. Needs a sign-in.'),
+        flag('ytmusic_sync_likes', 'Keep likes in sync', 'The heart on a YouTube Music song also likes it on your account, and taking the heart off takes the like back. Redshift also looks at your account\u2019s liked songs every 15 minutes while it is open (and when you press Sync now): a song you liked elsewhere gets a heart here, and a like you took back elsewhere loses it. The first time, nothing is taken away. Needs a sign-in.'),
         flag('ytmusic_history', 'Add what I play to my history', 'Tells YouTube Music about each song that counted as played here (your \u201cCounts as played after\u201d setting), so it shows in your history there and shapes its recommendations. Off by default. Needs a sign-in.'),
         h('p', { class: 'hint' }, 'If something does not work, press Test YouTube Music: it says which step fails. Save a diagnostic file writes the last replies Redshift got (never your cookies or password, but when you are signed in they can show your name and what is recommended to you) so the problem can be fixed.'),
       ] : null);

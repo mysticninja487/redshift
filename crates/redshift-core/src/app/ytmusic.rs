@@ -27,6 +27,15 @@ const COVER_FILES_MAX: usize = 800;
 const COVER_CACHE_BYTES: usize = 24 * 1024 * 1024;
 /// The most songs "play all" gathers from one album or playlist.
 const PLAY_ALL_MAX: usize = 600;
+/// What the last sync saw of the account's liked songs (to tell a like added or taken back there from one that was never synced).
+const LIKES_FILE: &str = "ytmusic-likes.json";
+/// The pages people come back to (Home, Explore, Library), kept so they open at once and refresh behind the scenes.
+const PAGES_DIR: &str = "ytmusic-pages";
+const PAGES_KEEP: usize = 24;
+const PAGE_MAX_BYTES: usize = 2_000_000;
+/// How often the account is checked for new likes while signed in.
+const SYNC_EVERY_SECS: u64 = 900;
+const LIKES_MAX: usize = 3000;
 
 /// What is remembered about a song.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -58,6 +67,37 @@ pub struct InstallState {
 pub struct AccountStatus {
     pub signed_in: bool,
     pub account: Option<crate::net::ytauth::YtAccount>,
+    /// When the account was last synced (seconds since the epoch, 0 = not yet) and whether a sync is running.
+    pub last_sync: u64,
+    pub syncing: bool,
+}
+
+/// What a sync found.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SyncReport {
+    /// How many liked songs the account has (as far as it was read).
+    pub liked: usize,
+    /// Songs hearted here because they were liked there, and the reverse.
+    pub added: usize,
+    pub removed: usize,
+    /// The first sync (there was nothing to compare with, so nothing is taken away).
+    pub first: bool,
+    /// The whole list was read.
+    pub complete: bool,
+    pub at: u64,
+}
+
+/// A page kept on disk and how old it is.
+#[derive(Debug, Clone, Serialize)]
+pub struct CachedPage {
+    pub page: YtPage,
+    pub age_secs: u64,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+struct StoredPage {
+    at: u64,
+    page: YtPage,
 }
 
 /// One line of the self-test.
@@ -74,7 +114,12 @@ pub(super) struct YtmState {
     order: VecDeque<String>,
     dirty: bool,
     covers: VecDeque<(String, Option<Arc<Cover>>)>,
+    /// One lock per picture being fetched, so the same picture asked for several times at once is fetched once.
+    cover_locks: std::collections::HashMap<String, Arc<parking_lot::Mutex<()>>>,
     install: InstallState,
+    last_sync: u64,
+    last_try: u64,
+    syncing: bool,
 }
 
 impl YtmState {
@@ -185,7 +230,8 @@ impl App {
 
     /// Whether a sign-in is kept, and who it is as far as is known without asking.
     pub fn ytmusic_account_status(&self) -> AccountStatus {
-        AccountStatus { signed_in: self.net.ytm_signed_in(), account: self.net.ytm_account_known() }
+        let st = self.ytm.lock();
+        AccountStatus { signed_in: self.net.ytm_signed_in(), account: self.net.ytm_account_known(), last_sync: st.last_sync, syncing: st.syncing }
     }
 
     /// Asks YouTube Music who is signed in (this also shows whether the saved session still works).
@@ -209,6 +255,158 @@ impl App {
     /// Forgets the account: the cookies here and on disk.
     pub fn ytmusic_sign_out(&self) {
         self.net.ytm_sign_out();
+        // What was kept for that account goes with it.
+        let _ = fs::remove_dir_all(self.data_dir.join(PAGES_DIR));
+        let _ = fs::remove_file(self.data_dir.join(LIKES_FILE));
+        let mut st = self.ytm.lock();
+        st.last_sync = 0;
+        st.last_try = 0;
+    }
+
+    // ---- keeping the account and this player alike ----
+
+    /// Time for the regular check of the account (signed in, switched on, not checked for a while)?
+    pub fn ytmusic_sync_due(&self) -> bool {
+        let o = self.online();
+        if !(o.enabled && o.ytmusic && o.ytmusic_sync_likes) || !self.net.ytm_signed_in() {
+            return false;
+        }
+        let st = self.ytm.lock();
+        !st.syncing && now_secs().saturating_sub(st.last_try) >= SYNC_EVERY_SECS
+    }
+
+    /// Compares the account's liked songs with the hearts here, both ways: a song liked there since the last
+    /// sync is hearted here, a like taken back there is unhearted here. Hearts made here reach the account
+    /// at once (see [`App::ytmusic_like`]). Nothing is taken away on a first sync, on a partly read list, or
+    /// when most of the list seems to have vanished.
+    pub fn ytmusic_sync(&self) -> Result<SyncReport> {
+        self.ytmusic_gate()?;
+        if !self.net.ytm_signed_in() {
+            return Err(Error::Network("Sign in to YouTube Music first".into()));
+        }
+        {
+            let mut st = self.ytm.lock();
+            if st.syncing {
+                return Err(Error::Network("YouTube Music is already syncing".into()));
+            }
+            st.syncing = true;
+            st.last_try = now_secs();
+        }
+        let out = self.ytmusic_sync_run();
+        let mut st = self.ytm.lock();
+        st.syncing = false;
+        if let Ok(r) = &out {
+            st.last_sync = r.at;
+        }
+        out
+    }
+
+    fn ytmusic_sync_run(&self) -> Result<SyncReport> {
+        let mut page = self.net.ytm_browse("LM", None)?;
+        self.settle_page(&mut page);
+        let mut liked: Vec<String> = Vec::new();
+        let take = |items: &[YtItem]| -> Vec<String> { items.iter().filter(|i| is_playable(i) && valid_video_id(&i.id)).map(|i| i.id.clone()).collect() };
+        for s in &page.sections {
+            liked.extend(take(&s.items));
+        }
+        let mut token = page.continuation.clone().or_else(|| page.sections.iter().rev().find_map(|s| s.continuation.clone()));
+        let (mut pages, mut complete) = (0, true);
+        while let Some(t) = token.take() {
+            if liked.len() >= LIKES_MAX || pages >= 80 {
+                complete = false;
+                break;
+            }
+            pages += 1;
+            // A page that fails stops the sync: a half-read list must not look like likes taken back.
+            let (sections, next) = self.net.ytm_continue(&t)?;
+            for s in &sections {
+                self.remember_items(&s.items);
+                liked.extend(take(&s.items));
+            }
+            token = next;
+        }
+        let mut seen = std::collections::HashSet::new();
+        liked.retain(|id| seen.insert(id.clone()));
+        let now: std::collections::HashSet<&String> = liked.iter().collect();
+        let file = self.data_dir.join(LIKES_FILE);
+        let before: Option<std::collections::HashSet<String>> = fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok()).map(|v| v.into_iter().collect());
+        let local: std::collections::HashSet<String> = self.favourite_paths().iter().filter_map(|p| ytmusic_song_id(p)).collect();
+        let on = self.online().ytmusic_sync_likes;
+        let mut add: Vec<String> = liked.iter().filter(|id| !local.contains(*id) && before.as_ref().map_or(true, |b| !b.contains(*id))).cloned().collect();
+        let mut remove: Vec<String> = match &before {
+            Some(b) if complete && !liked.is_empty() => b.iter().filter(|id| !now.contains(id) && local.contains(*id)).cloned().collect(),
+            _ => Vec::new(),
+        };
+        if let Some(b) = &before {
+            // Most of the list gone at once is a reply that went wrong, not a person's choice.
+            if remove.len() > 5 && remove.len() * 2 > b.len() {
+                remove.clear();
+            }
+        }
+        if !on {
+            add.clear();
+            remove.clear();
+        }
+        if !add.is_empty() {
+            let paths: Vec<PathBuf> = add.iter().map(|i| ytmusic_song_path(i)).collect();
+            self.set_favourite(&paths, true);
+        }
+        if !remove.is_empty() {
+            let paths: Vec<PathBuf> = remove.iter().map(|i| ytmusic_song_path(i)).collect();
+            self.set_favourite(&paths, false);
+        }
+        if on {
+            let mut keep: Vec<String> = liked.clone();
+            if !complete {
+                keep.extend(before.iter().flatten().filter(|id| !now.contains(id)).cloned());
+            }
+            let _ = write_json_atomic(&file, &keep);
+        }
+        Ok(SyncReport { liked: liked.len(), added: add.len(), removed: remove.len(), first: before.is_none(), complete, at: now_secs() })
+    }
+
+    // ---- pages kept on disk ----
+
+    fn page_file(&self, id: &str, params: Option<&str>) -> Option<PathBuf> {
+        // Only the screens people come back to; albums and artists are quick enough and change less.
+        if !(id.starts_with("FEmusic_") || id == "LM") {
+            return None;
+        }
+        let who = self.net.ytm_account_known().map(|a| format!("{}{}", a.handle, a.name)).unwrap_or_default();
+        let key = format!("{id}|{}|{}|{who}", params.unwrap_or(""), self.net.ytm_signed_in());
+        Some(self.data_dir.join(PAGES_DIR).join(format!("{}.json", hash_name(&key))))
+    }
+
+    /// The last copy of a page (Home, Explore, Library) and its age, to show while the fresh one loads.
+    pub fn ytmusic_page_cached(&self, id: &str, params: Option<&str>) -> Option<CachedPage> {
+        self.ytmusic_gate().ok()?;
+        let stored: StoredPage = serde_json::from_slice(&fs::read(self.page_file(id, params)?).ok()?).ok()?;
+        Some(CachedPage { page: stored.page, age_secs: now_secs().saturating_sub(stored.at) })
+    }
+
+    fn store_page(&self, id: &str, params: Option<&str>, page: &YtPage) {
+        let Some(file) = self.page_file(id, params) else { return };
+        if page.sections.is_empty() {
+            return;
+        }
+        let Ok(bytes) = serde_json::to_vec(&StoredPage { at: now_secs(), page: page.clone() }) else { return };
+        if bytes.len() > PAGE_MAX_BYTES {
+            return;
+        }
+        let dir = self.data_dir.join(PAGES_DIR);
+        if fs::create_dir_all(&dir).is_err() || fs::write(&file, bytes).is_err() {
+            return;
+        }
+        // Only the newest few are kept.
+        if let Ok(rd) = fs::read_dir(&dir) {
+            let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+            if files.len() > PAGES_KEEP {
+                files.sort();
+                for (_, f) in files.iter().take(files.len() - PAGES_KEEP) {
+                    let _ = fs::remove_file(f);
+                }
+            }
+        }
     }
 
     // ---- changes to the account: ratings, library, playlists, following, history ----
@@ -341,6 +539,7 @@ impl App {
         self.ytmusic_gate()?;
         let mut page = self.net.ytm_browse(id, params)?;
         self.settle_page(&mut page);
+        self.store_page(id, params, &page);
         Ok(page)
     }
 
@@ -477,15 +676,34 @@ impl App {
             _ => 800,
         };
         let key = format!("{url}@{bucket}");
-        if let Some((_, hit)) = self.ytm.lock().covers.iter().find(|(k, _)| *k == key) {
-            return hit.clone();
+        let cached = |app: &Self| app.ytm.lock().covers.iter().find(|(k, _)| *k == key).map(|(_, hit)| hit.clone());
+        if let Some(hit) = cached(self) {
+            return hit;
         }
-        let file = self.net.cache_dir().join("ytmusic-covers").join(format!("{}.img", hash_name(&key)));
+        // Several parts of the screen ask for the same picture at once (the player, the dock, a list): one fetches, the rest wait.
+        let gate = self.ytm.lock().cover_locks.entry(key.clone()).or_default().clone();
+        let _turn = gate.lock();
+        let out = (|| {
+            if let Some(hit) = cached(self) {
+                return hit;
+            }
+            self.ytmusic_cover_fetch(&key, &url, bucket)
+        })();
+        drop(_turn);
+        let mut st = self.ytm.lock();
+        if Arc::strong_count(&gate) <= 2 {
+            st.cover_locks.remove(&key);
+        }
+        out
+    }
+
+    fn ytmusic_cover_fetch(&self, key: &str, url: &str, bucket: u32) -> Option<Arc<Cover>> {
+        let file = self.net.cache_dir().join("ytmusic-covers").join(format!("{}.img", hash_name(key)));
         let data = match fs::read(&file).ok().filter(|b| !b.is_empty()) {
             Some(d) => d,
             None => {
                 self.ytmusic_gate().ok()?;
-                let b = self.net.ytm_image(&url, bucket).ok().filter(|b| !b.is_empty())?;
+                let b = self.net.ytm_image(url, bucket).ok().filter(|b| !b.is_empty())?;
                 if let Some(dir) = file.parent() {
                     let _ = fs::create_dir_all(dir);
                     if fs::write(&file, &b).is_ok() {
@@ -497,7 +715,7 @@ impl App {
         };
         let found = Arc::new(Cover { mime: sniff_mime(&data).to_string(), data });
         let mut st = self.ytm.lock();
-        st.covers.push_back((key, Some(found.clone())));
+        st.covers.push_back((key.to_string(), Some(found.clone())));
         let mut bytes: usize = st.covers.iter().map(|(_, c)| c.as_ref().map_or(0, |c| c.data.len())).sum();
         while bytes > COVER_CACHE_BYTES && st.covers.len() > 1 {
             if let Some((_, old)) = st.covers.pop_front() {
@@ -722,6 +940,7 @@ impl App {
     /// Forgets the saved raw replies and pictures.
     pub fn ytmusic_clear_cache(&self) {
         let _ = fs::remove_dir_all(self.data_dir.join(DEBUG_DIR));
+        let _ = fs::remove_dir_all(self.data_dir.join(PAGES_DIR));
         let _ = fs::remove_dir_all(self.net.cache_dir().join("ytmusic-covers"));
         self.ytm.lock().covers.clear();
     }
@@ -759,6 +978,82 @@ mod tests {
         assert!(matches!(app.ytmusic_delete_playlist("PLabc"), Err(Error::Offline)));
         // history reporting is off by default and needs a sign-in as well
         assert!(!OnlineSettings::default().ytmusic_history && OnlineSettings::default().ytmusic_sync_likes);
+    }
+
+    fn liked_reply(ids: &[&str]) -> String {
+        let rows: Vec<serde_json::Value> = ids
+            .iter()
+            .map(|id| serde_json::json!({"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": id},
+                "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": format!("Song {id}")}]}}}]}}))
+            .collect();
+        serde_json::json!({"contents": {"musicPlaylistShelfRenderer": {"contents": rows}}}).to_string()
+    }
+
+    #[test]
+    fn syncing_brings_likes_both_ways_and_never_takes_away_on_a_doubtful_answer() {
+        use crate::net::testserver::*;
+        let dir = tempfile::tempdir().unwrap();
+        let app = open(dir.path());
+        on(&app, true);
+        let (a, b, c) = ("dQw4w9WgXcQ", "9bZkp7q19f0", "kJQP7kiw5Fk");
+        let s = start(vec![reply(200, &liked_reply(&[a, b])), reply(200, &liked_reply(&[a, c])), reply(200, &liked_reply(&[])), reply(200, &liked_reply(&[a, c]))]);
+        // not signed in: nothing is asked
+        assert!(app.ytmusic_sync().unwrap_err().to_string().contains("Sign in"));
+        assert!(!app.ytmusic_sync_due());
+        app.net.set_ytmusic_base_for_tests(&s.base);
+        app.net.ytm_load_account(dir.path().join("acct.bin"));
+        app.net.ytm_assume_signed_in_for_tests("SID=s1; SAPISID=k/1; __Secure-3PSID=s3");
+        assert!(app.ytmusic_sync_due(), "signed in and never checked");
+        // first sync: what is liked there is hearted here, nothing taken away
+        let r = app.ytmusic_sync().unwrap();
+        assert!(r.first && r.complete && r.liked == 2 && r.added == 2 && r.removed == 0, "{r:?}");
+        let ids = |app: &App| {
+            let mut v: Vec<String> = app.favourite_paths().iter().filter_map(|p| ytmusic_song_id(p)).collect();
+            v.sort();
+            v
+        };
+        let mut want = vec![a.to_string(), b.to_string()];
+        want.sort();
+        assert_eq!(ids(&app), want);
+        assert!(!app.ytmusic_sync_due(), "just checked");
+        assert!(app.ytmusic_account_status().last_sync > 0);
+        // a like added there and one taken back there since
+        let r = app.ytmusic_sync().unwrap();
+        assert!(!r.first && r.added == 1 && r.removed == 1, "{r:?}");
+        let mut want = vec![a.to_string(), c.to_string()];
+        want.sort();
+        assert_eq!(ids(&app), want);
+        // an empty answer is not believed: the hearts stay
+        let r = app.ytmusic_sync().unwrap();
+        assert!(r.removed == 0 && r.added == 0 && ids(&app) == want, "{r:?}");
+        // switched off: it still looks, but changes nothing here
+        app.set_online(OnlineSettings { enabled: true, ytmusic: true, ytmusic_sync_likes: false, ..OnlineSettings::default() });
+        assert!(!app.ytmusic_sync_due());
+        // signing out forgets what the sync knew
+        app.ytmusic_sign_out();
+        assert_eq!(app.ytmusic_account_status().last_sync, 0);
+        assert!(!dir.path().join("ytmusic-likes.json").exists());
+    }
+
+    #[test]
+    fn home_and_library_pages_are_kept_for_the_next_start_and_albums_are_not() {
+        use crate::net::testserver::*;
+        let dir = tempfile::tempdir().unwrap();
+        let app = open(dir.path());
+        on(&app, true);
+        let s = start(vec![reply(200, &liked_reply(&["dQw4w9WgXcQ"]))]);
+        app.net.set_ytmusic_base_for_tests(&s.base);
+        assert!(app.ytmusic_page_cached("FEmusic_liked_playlists", None).is_none(), "nothing yet");
+        app.ytmusic_page("FEmusic_liked_playlists", None).unwrap();
+        app.ytmusic_page("MPREb_album", None).unwrap();
+        let c = app.ytmusic_page_cached("FEmusic_liked_playlists", None).expect("kept");
+        assert_eq!(c.page.sections[0].items[0].id, "dQw4w9WgXcQ");
+        assert!(c.age_secs < 5);
+        assert!(app.ytmusic_page_cached("MPREb_album", None).is_none(), "only the screens people come back to");
+        // another list of the same page is its own entry
+        assert!(app.ytmusic_page_cached("FEmusic_liked_playlists", Some("x")).is_none());
+        app.ytmusic_clear_cache();
+        assert!(app.ytmusic_page_cached("FEmusic_liked_playlists", None).is_none());
     }
 
     #[test]

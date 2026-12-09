@@ -53,7 +53,7 @@ use crate::error::{Error, Result};
 /// A reply larger than this is cut off and counts as an error; real replies here are a few KB.
 pub const MAX_BODY_BYTES: u64 = 2 * 1024 * 1024;
 /// How many requests the log remembers.
-pub const LOG_LEN: usize = 60;
+pub const LOG_LEN: usize = 240;
 /// Cached replies older than this are deleted when the layer starts.
 const CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 const MAX_REDIRECTS: u8 = 2;

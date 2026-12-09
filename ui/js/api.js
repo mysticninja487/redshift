@@ -100,6 +100,8 @@ export const api = {
   ytmusicSaveDiagnostic: () => invoke('ytmusic_save_diagnostic'),
   ytmusicClearCache: () => invoke('ytmusic_clear_cache'),
   ytmSave: (playlistId, save) => invoke('ytm_save', { playlistId, save }),
+  ytmSync: () => invoke('ytm_sync'),
+  ytmusicPageCached: (id, params) => invoke('ytmusic_page_cached', { id, params }),
   ytmCreatePlaylist: (title, description, privacy, paths) => invoke('ytm_create_playlist', { title, description, privacy, paths }),
   ytmDeletePlaylist: (playlistId) => invoke('ytm_delete_playlist', { playlistId }),
   ytmRenamePlaylist: (playlistId, title, description = null) => invoke('ytm_rename_playlist', { playlistId, title, description }),

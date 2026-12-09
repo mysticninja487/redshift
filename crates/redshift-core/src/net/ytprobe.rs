@@ -181,7 +181,7 @@ impl Net {
     fn probe_native(&self, id: &str, name: &str) -> Value {
         let Some(c) = super::ytnative::native_client(name) else { return json!({"client": name, "error": "unknown client"}) };
         let started = Instant::now();
-        let found = self.ytm_native_resolve(id, &c);
+        let found = self.ytm_native_resolve(id, &c, false);
         let ms = started.elapsed().as_millis() as u64;
         match found {
             Err(e) => json!({"client": name, "lookup_ms": ms, "error": e.to_string()}),

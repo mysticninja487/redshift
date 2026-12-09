@@ -8,19 +8,21 @@
 //! The shapes were written from how the web client's replies are laid out, and have only been
 //! tested against hand-made samples of them, not against live replies.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::util::valid_video_id;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct YtRef {
     pub name: String,
     pub id: Option<String>,
 }
 
 /// One thing in a list: a song, video, album, artist, playlist or a category button.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct YtItem {
     /// "song", "video", "album", "artist", "playlist" or "category".
     pub kind: String,
@@ -46,7 +48,8 @@ pub struct YtItem {
     pub set_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct YtSection {
     pub title: String,
     pub items: Vec<YtItem>,
@@ -56,14 +59,16 @@ pub struct YtSection {
     pub continuation: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct YtMore {
     pub browse_id: String,
     pub params: Option<String>,
 }
 
 /// One of the chips along the top of Home ("Relax", "Workout", ...): choosing it loads Home again with `params`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct YtChip {
     pub title: String,
     pub params: String,
@@ -72,7 +77,8 @@ pub struct YtChip {
 }
 
 /// An album, artist or playlist page: its heading and its lists.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct YtPage {
     pub title: String,
     /// "Album • 2019", "Playlist • 25 songs" and so on.

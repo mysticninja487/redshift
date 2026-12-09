@@ -478,10 +478,11 @@ fn when_the_audio_server_refuses_the_own_lookups_address_yt_dlp_takes_over_for_a
     let runs = std::fs::read_to_string(dir.path().join("runs.txt")).unwrap();
     assert!(runs.lines().next().unwrap().contains("-o "), "yt-dlp saved the song: {runs}");
     assert!(!dir.path().join("ytcache/native-refused").exists(), "a refusal is not kept for good");
-    assert_eq!(y.player_calls.load(Ordering::SeqCst), 1, "the own lookup was tried once");
+    // Asked twice: with the visitor id, and once more without it (the refusal may be about that).
+    assert_eq!(y.player_calls.load(Ordering::SeqCst), 2, "the own lookup was tried with and without the visitor id");
     // Right after, it is not asked again (yt-dlp does the songs for now) ...
     let _ = r.net.ytm_stream_open("ccccccccccc", Some((0, 10)), false);
-    assert_eq!(y.player_calls.load(Ordering::SeqCst), 1, "not asked again at once");
+    assert_eq!(y.player_calls.load(Ordering::SeqCst), 2, "not asked again at once");
     // ... a new run of the app tries it again.
     let before = y.player_calls.load(Ordering::SeqCst);
     let net = Arc::new(Net::new(dir.path().join("cache2"), "Redshift-test/0.0", &[]));

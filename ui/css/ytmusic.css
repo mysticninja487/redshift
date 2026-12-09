@@ -8,6 +8,14 @@
 .yt-chips .yt-chip { flex: none; }
 .yt-chip { border: var(--bw) solid var(--line); background: none; color: var(--fg2); padding: 5px 12px; border-radius: 999px; font-size: .82rem; }
 .yt-chip:hover { color: var(--fg); border-color: var(--fg3); }
+.yt-grow { flex: 1; }
+.yt-age { align-self: center; font-size: .78rem; white-space: nowrap; }
+.yt-age.is-error { color: var(--danger, #e5484d); }
+.yt-refresh { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.yt-icon { padding: 5px 8px; line-height: 0; }
+.yt-icon:disabled svg { animation: yt-spin 1s linear infinite; }
+@keyframes yt-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .yt-icon:disabled svg { animation: none; opacity: .6; } }
 .yt-chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
 .yt-banner { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: var(--bw) solid var(--line); border-radius: var(--r-ctl); color: var(--fg2); font-size: .84rem; }
 .yt-banner svg { flex: none; color: var(--accent-text); }

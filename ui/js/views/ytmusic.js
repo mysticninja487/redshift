@@ -9,13 +9,13 @@ import { act, queueAdd, queueNext, setView, toggleFavourite } from '../controlle
 import { askToEnableYoutube, askToGoOnline, online } from '../online.js';
 import { getPrefs } from '../prefs.js';
 import { state } from '../state.js';
-import { debounce, fmtTime, h, toast } from '../util.js';
+import { ago, debounce, fmtTime, h, toast } from '../util.js';
 import { button } from '../ui/controls.js';
 import { icon } from '../ui/icons.js';
 import { showMenu } from '../ui/menu.js';
 import { trackMenuItems } from '../ui/trackmenu.js';
 import { confirmDialog, promptText } from '../ui/dialog.js';
-import { ytAccount } from '../ytaccount.js';
+import { syncNow, ytAccount } from '../ytaccount.js';
 
 const TABS = [['home', 'Home'], ['explore', 'Explore']];
 const FILTERS = [['', 'All'], ['songs', 'Songs'], ['videos', 'Videos'], ['albums', 'Albums'], ['artists', 'Artists'], ['playlists', 'Playlists']];
@@ -37,7 +37,7 @@ export function mountYtmusic(root) {
   let mood = '', homeChips = [];
   /** What the screen shows: a tab's own page, or pages opened from it (newest last). */
   let stack = [];
-  let view = null; // { key, page, status, error, token }
+  let view = null; // { key, page, status, error, at (ms), refreshing }
   let tools = null, token = 0;
   const cache = new Map();
 
@@ -60,24 +60,69 @@ export function mountYtmusic(root) {
     return api.ytmusicPage(c.id, c.params ?? null);
   }
 
+  /** How long a page may be shown as it is before it is asked for again in the background. */
+  const ttlFor = (c) => (c.kind === 'tab' ? (tab === 'library' ? 45e3 : tab === 'home' ? 5 * 60e3 : 20 * 60e3) : Infinity);
+  const trim = () => { while (cache.size > 30) cache.delete(cache.keys().next().value); };
+  const takeChips = (c, page) => { if (c.kind === 'tab' && tab === 'home' && !mood && page.chips?.length) homeChips = page.chips; };
+  const same = (a, b) => { try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; } };
+
+  /** Asks again behind the page that is showing, and swaps the answer in only if it differs (no redraw, no blink). */
+  async function revalidate(c, key) {
+    if (!view || view.key !== key || view.refreshing) return;
+    view.refreshing = true; render();
+    try {
+      const page = await fetchFor(c);
+      cache.set(key, { page, at: Date.now() }); trim();
+      if (view?.key === key) {
+        const unchanged = view.page && same(view.page, page);
+        view = { key, page: unchanged ? view.page : page, status: 'done', at: Date.now(), el: unchanged ? view.el : null };
+        takeChips(c, page);
+      }
+    } catch (e) {
+      if (view?.key === key) { view.refreshing = false; view.failed = msg(e); }
+    }
+    if (view?.key === key) render();
+  }
+
   async function load(force = false) {
     if (!ready()) { render(); return; }
     const c = current(), key = keyOf(c), mine = ++token;
-    if (!force && cache.has(key)) { const page = cache.get(key); if (c.kind === 'tab' && tab === 'home' && !mood && page.chips?.length) homeChips = page.chips; view = { key, page, status: 'done' }; render(); return; }
-    view = { key, page: null, status: 'loading' }; render();
+    const hit = cache.get(key);
+    if (!force && hit) {
+      takeChips(c, hit.page);
+      view = { key, page: hit.page, status: 'done', at: hit.at };
+      render();
+      if (Date.now() - hit.at > ttlFor(c)) revalidate(c, key);
+      return;
+    }
+    // Nothing in memory: the copy kept on disk (Home, Explore, Library) shows at once while the fresh one loads.
+    let kept = null;
+    if (!force && c.kind === 'tab') {
+      try { kept = await api.ytmusicPageCached(tab === 'library' ? LIB.find((l) => l[0] === libTab)[2] : PAGE_ID[tab], tab === 'home' && mood ? mood : null); } catch { kept = null; }
+      if (mine !== token) return;
+    }
+    if (kept?.page?.sections?.length) {
+      takeChips(c, kept.page);
+      view = { key, page: kept.page, status: 'done', at: Date.now() - kept.age_secs * 1000, refreshing: true };
+    } else view = { key, page: null, status: 'loading' };
+    render();
     try {
       const page = await fetchFor(c);
       if (mine !== token) return;
-      cache.set(key, page);
-      if (c.kind === 'tab' && tab === 'home' && !mood && page.chips?.length) homeChips = page.chips;
-      if (cache.size > 30) cache.delete(cache.keys().next().value);
-      view = { key, page, status: 'done' };
+      cache.set(key, { page, at: Date.now() }); trim();
+      takeChips(c, page);
+      const unchanged = view.page && same(view.page, page);
+      view = { key, page: unchanged ? view.page : page, status: 'done', at: Date.now(), el: unchanged ? view.el : null };
     } catch (e) {
       if (mine !== token) return;
-      view = { key, page: null, status: 'error', error: msg(e) };
+      view = kept ? { ...view, refreshing: false, failed: msg(e) } : { key, page: null, status: 'error', error: msg(e) };
     }
     render();
   }
+
+  /** The Refresh button: asks again, keeping what is shown. */
+  const refreshNow = () => { const c = current(); if (view?.status === 'done') revalidate(c, view.key); else load(true); };
+
 
   const open = (item) => {
     if (item.kind === 'category') stack.push({ kind: 'page', id: item.id, params: item.params, title: item.title });
@@ -382,7 +427,18 @@ export function mountYtmusic(root) {
 
   function tabs() {
     return h('div', { class: 'yt-tabs', role: 'tablist', 'aria-label': 'YouTube Music' },
-      (ytAccount.signedIn ? [...TABS, ['library', 'Library']] : TABS).map(([id, label]) => h('button', { class: 'yt-tab', type: 'button', role: 'tab', 'aria-selected': String(!text && tab === id && !stack.length), onclick: () => { tab = id; text = ''; search.value = ''; stack = []; load(); } }, label)));
+      (ytAccount.signedIn ? [...TABS, ['library', 'Library']] : TABS).map(([id, label]) => h('button', { class: 'yt-tab', type: 'button', role: 'tab', 'aria-selected': String(!text && tab === id && !stack.length), onclick: () => { tab = id; text = ''; search.value = ''; stack = []; load(); } }, label)),
+      refreshBox());
+  }
+
+  /** How old the page is and a button to ask again (the pages are also refreshed by themselves when they get old). */
+  function refreshBox() {
+    if (!view || view.status !== 'done' || current().kind !== 'tab') return null;
+    const busy = !!view.refreshing;
+    const note = view.failed ? 'Could not refresh' : busy ? 'Updating\u2026' : view.at ? `Updated ${ago(view.at / 1000)}` : '';
+    return h('div', { class: 'yt-refresh' },
+      note ? h('span', { class: `hint yt-age${view.failed ? ' is-error' : ''}`, title: view.failed ?? '' }, note) : null,
+      h('button', { class: 'btn yt-icon', type: 'button', title: 'Refresh this page', 'aria-label': 'Refresh this page', disabled: busy, onclick: refreshNow }, icon('refresh', 16)));
   }
 
   /** The mood chips of Home. Choosing one loads Home for that mood; choosing it again goes back. */
@@ -397,7 +453,10 @@ export function mountYtmusic(root) {
     if (tab !== 'library' || !ytAccount.signedIn) return null;
     return h('div', { class: 'yt-chips', role: 'group', 'aria-label': 'Library' },
       LIB.map(([id, label]) => h('button', { class: 'yt-chip', type: 'button', 'aria-pressed': String(libTab === id), onclick: () => { libTab = id; load(); } }, label)),
-      libTab === 'playlists' ? button('New playlist', () => newPlaylist(), { cls: 'yt-chip', iconName: 'plus' }) : null);
+      libTab === 'playlists' ? button('New playlist', () => newPlaylist(), { cls: 'yt-chip', iconName: 'plus' }) : null,
+      h('span', { class: 'yt-grow' }),
+      h('span', { class: 'hint yt-age' }, ytAccount.syncing ? 'Syncing\u2026' : ytAccount.lastSync ? `Likes synced ${ago(ytAccount.lastSync)}` : 'Likes not synced yet'),
+      button('Sync now', () => syncNow(), { cls: 'yt-chip', iconName: 'refresh' }));
   }
 
   function filters() {
@@ -477,6 +536,9 @@ export function mountYtmusic(root) {
     if (!a.signedIn && tab === 'library') { tab = 'home'; stack = []; }
     if (ready() && view) load(true); else render();
   });
+  // The regular check (or Sync now) finished: what the Library shows may have changed, so it asks again behind the page.
+  on('ytm-synced', () => { if (ready() && view?.status === 'done' && tab === 'library' && current().kind === 'tab') revalidate(current(), view.key); else for (const k of [...cache.keys()]) if (k.startsWith('t|library|')) cache.delete(k); });
+  on('ytmusic-account', () => { if (view?.status === 'done') settled(); });
   on('player', settled);
   on('favs', settled);
   on('ytmusic-tools', async () => {

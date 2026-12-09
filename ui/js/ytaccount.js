@@ -4,16 +4,46 @@
 
 import { api, listen } from './api.js';
 import { emit } from './bus.js';
-import { toast } from './util.js';
+import { plural, toast } from './util.js';
 
 /** `{ signedIn, account: { name, handle, photo } | null, busy, error }`. */
-export const ytAccount = { signedIn: false, account: null, busy: false, error: '' };
+export const ytAccount = { signedIn: false, account: null, busy: false, error: '', lastSync: 0, syncing: false };
 
 const changed = () => emit('ytmusic-account', ytAccount);
 
 function take(status) {
   ytAccount.signedIn = !!status?.signed_in;
   ytAccount.account = status?.account ?? null;
+  ytAccount.lastSync = status?.last_sync ?? 0;
+  ytAccount.syncing = !!status?.syncing;
+}
+
+/** A sync finished (this window asked for it, or the regular check did): remembers when and tells the screens. */
+function applySync(r) {
+  if (!r) return;
+  ytAccount.lastSync = r.at; ytAccount.syncing = false;
+  changed();
+  emit('ytm-synced', r);
+}
+
+const said = (r) => (r.added + r.removed === 0
+  ? 'Everything is up to date'
+  : [r.added ? `${plural(r.added, 'liked song')} added to your favourites` : '', r.removed ? `${plural(r.removed, 'like')} taken back` : ''].filter(Boolean).join(', '));
+
+/** "Sync now": compares the account's liked songs with the hearts here, both ways. */
+export async function syncNow() {
+  if (!ytAccount.signedIn || ytAccount.syncing) return null;
+  ytAccount.syncing = true; ytAccount.error = ''; changed();
+  try {
+    const r = await api.ytmSync();
+    if (ytAccount.lastSync !== r.at || ytAccount.syncing) applySync(r);
+    toast(r.first && r.added ? `Synced: ${plural(r.liked, 'liked song')} on your account, ${r.added} added to your favourites` : said(r));
+    return r;
+  } catch (e) {
+    ytAccount.syncing = false; ytAccount.error = String(e?.message ?? e); changed();
+    toast(`Sync did not work: ${ytAccount.error}`, 'error');
+    return null;
+  }
 }
 
 /** What is saved on this computer (no network). */
@@ -67,6 +97,7 @@ export function initYtAccount() {
       else if (p?.state === 'error') ytAccount.error = String(p.detail ?? 'The sign-in did not work.');
       changed();
     });
+    listen('ytm-synced', applySync);
     listen('ytm-like-failed', (msg) => toast(`The like could not be sent to YouTube Music: ${msg}`, 'error'));
   } catch (e) { console.warn(e); }
 }

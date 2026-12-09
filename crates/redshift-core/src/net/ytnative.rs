@@ -153,8 +153,10 @@ impl Net {
     }
 
     /// The lookup, retried without the visitor id when it was refused with one.
-    pub(super) fn ytm_native_resolve(&self, id: &str, c: &NativeClient) -> Result<Resolved> {
-        let have_visitor = self.ytm.visitor.read().is_some();
+    /// `fresh`: the address from the last look-up was refused, so this one asks without the visitor id. A
+    /// signed-in run never sends one either (it belongs to the signed-in browsing, not to this unsigned call).
+    pub(super) fn ytm_native_resolve(&self, id: &str, c: &NativeClient, fresh: bool) -> Result<Resolved> {
+        let have_visitor = self.ytm.visitor.read().is_some() && !fresh && !self.ytm_signed_in();
         match self.ytm_native_resolve_with(id, c, have_visitor) {
             Err(e) if have_visitor && !e.to_string().starts_with("could not reach") => self.ytm_native_resolve_with(id, c, false).or(Err(e)),
             other => other,
@@ -184,7 +186,7 @@ impl Net {
                 return Ok(r.clone());
             }
         }
-        let r = self.ytm_native_resolve(id, &c)?;
+        let r = self.ytm_native_resolve(id, &c, fresh)?;
         self.ytm.resolved.lock().insert(id.to_string(), r.clone());
         Ok(r)
     }
@@ -298,41 +300,47 @@ impl Net {
     fn ytm_native_check(&self, id: &str) -> Result<()> {
         let st = &self.ytm;
         let c = native_client("visionos").ok_or_else(|| Error::Network("no client".into()))?;
-        let r = match self.ytm_native_resolved(id, false) {
-            Ok(r) => r,
-            Err(e) => {
-                // The player call itself said no (unavailable, sign-in needed): not usable this run. No network is not an answer.
-                if !e.to_string().starts_with("could not reach") {
-                    self.ytm_native_off();
-                }
-                self.record_ytm_public(&format!("YouTube Music: own song lookup does not work ({e}); yt-dlp is used"), "https://www.youtube.com/", None, Some(e.to_string()));
-                return Err(e);
-            }
-        };
         let mut statuses = Vec::new();
-        // An ordinary Range header first: its answer (206) says how large the song is. The range in the
-        // address is the second choice (its answer is a plain 200 with no size).
-        for (query, client_ua) in [(false, false), (false, true), (true, false), (true, true)] {
-            let mut tryout = r.clone();
-            tryout.headers = vec![("User-Agent".into(), if client_ua { c.ua } else { BROWSER_UA }.into()), ("Accept-Language".into(), "en-US,en;q=0.5".into())];
-            match self.ytm_open_audio(&tryout, Some((0, CHECK_BYTES - 1)), false, query) {
-                Ok(mut b) if matches!(b.status, 200 | 206) => {
-                    let mut buf = Vec::new();
-                    let _ = Read::read_to_end(&mut Read::take(&mut b.reader, CHECK_BYTES), &mut buf);
-                    if !buf.is_empty() {
-                        st.query_range.store(query, Ordering::Relaxed);
-                        st.native_client_ua.store(client_ua, Ordering::Relaxed);
-                        // The address that just worked is kept: the song's real start does not look it up again.
-                        st.resolved.lock().insert(id.to_string(), tryout);
-                        st.native.store(1, Ordering::Release);
-                        self.record_ytm_public("YouTube Music: own song lookup works (songs start without yt-dlp)", "https://www.youtube.com/", Some(b.status), None);
-                        return Ok(());
+        let mut last_found = Value::Null;
+        // Two rounds: with the visitor id, then (if the audio server refused every way) without it.
+        for round in 0..2 {
+            let r = match self.ytm_native_resolved(id, round == 1) {
+                Ok(r) => r,
+                Err(e) => {
+                    // The player call itself said no (unavailable, sign-in needed): not usable this run. No network is not an answer.
+                    if !e.to_string().starts_with("could not reach") {
+                        self.ytm_native_off();
                     }
-                    statuses.push(0);
+                    self.record_ytm_public(&format!("YouTube Music: own song lookup does not work ({e}); yt-dlp is used"), "https://www.youtube.com/", None, Some(e.to_string()));
+                    return Err(e);
                 }
-                Ok(b) => statuses.push(b.status),
-                Err(_) => statuses.push(1),
+            };
+            last_found = r.summary.clone();
+            // An ordinary Range header first: its answer (206) says how large the song is. The range in the
+            // address is the second choice (its answer is a plain 200 with no size).
+            for (query, client_ua) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut tryout = r.clone();
+                tryout.headers = vec![("User-Agent".into(), if client_ua { c.ua } else { BROWSER_UA }.into()), ("Accept-Language".into(), "en-US,en;q=0.5".into())];
+                match self.ytm_open_audio(&tryout, Some((0, CHECK_BYTES - 1)), false, query) {
+                    Ok(mut b) if matches!(b.status, 200 | 206) => {
+                        let mut buf = Vec::new();
+                        let _ = Read::read_to_end(&mut Read::take(&mut b.reader, CHECK_BYTES), &mut buf);
+                        if !buf.is_empty() {
+                            st.query_range.store(query, Ordering::Relaxed);
+                            st.native_client_ua.store(client_ua, Ordering::Relaxed);
+                            // The address that just worked is kept: the song's real start does not look it up again.
+                            st.resolved.lock().insert(id.to_string(), tryout);
+                            st.native.store(1, Ordering::Release);
+                            self.record_ytm_public(if round == 1 { "YouTube Music: own song lookup works without the visitor id (songs start without yt-dlp)" } else { "YouTube Music: own song lookup works (songs start without yt-dlp)" }, "https://www.youtube.com/", Some(b.status), None);
+                            return Ok(());
+                        }
+                        statuses.push(0);
+                    }
+                    Ok(b) => statuses.push(b.status),
+                    Err(_) => statuses.push(1),
+                }
             }
+            st.resolved.lock().remove(id);
         }
         // An address the audio server refused is not kept for yt-dlp's side to pick up.
         st.resolved.lock().remove(id);
@@ -340,7 +348,7 @@ impl Net {
         self.ytm_native_off();
         let said = statuses.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
         self.record_ytm_public(&format!("YouTube Music: the audio server refuses addresses from the own lookup ({said}); yt-dlp is used for now, the own lookup is tried again in a few minutes"), "https://www.youtube.com/", statuses.first().copied(), None);
-        self.save_debug("native-audio", &json!({"found": r.summary, "answers": statuses}), statuses.first().copied().unwrap_or(0), "");
+        self.save_debug("native-audio", &json!({"found": last_found, "answers": statuses}), statuses.first().copied().unwrap_or(0), "");
         Ok(())
     }
 }

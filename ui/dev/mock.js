@@ -476,7 +476,7 @@ const cmds = {
   sleep_status: () => sleepStatus(),
   listening_totals: ({ ranges }) => ranges.map(([a, b]) => { const rows = heardIn(a, b); return { secs: rows.reduce((n, x) => n + x.secs, 0), plays: rows.reduce((n, x) => n + x.plays, 0) }; }),
   listening_report: ({ from, to, tzOffsetMin }) => listeningReport(from, to, tzOffsetMin),
-  app_info: () => ({ version: '0.7.23', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
+  app_info: () => ({ version: '0.7.24', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
   open_data_folder: () => null,
   song_info: ({ path }) => {
     const t = tracks.find((x) => x.path === path); if (!t) throw new Error('That file isn\u2019t there any more');
@@ -565,7 +565,7 @@ const cmds = {
     if (!S.online.enabled) throw 'online features are turned off';
     NET_LOG.unshift({ time: Math.floor(Date.now() / 1000), purpose: 'Update check', host: 'api.github.com', url: 'https://api.github.com/repos/mysticninja487/redshift/releases/latest', status: 200, bytes: 1180, cached: false, error: null });
     await new Promise((r) => setTimeout(r, 300));
-    return globalThis.__mockUpdate ?? { current: '0.7.23', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
+    return globalThis.__mockUpdate ?? { current: '0.7.24', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
   },
   download_update: async ({ asset }) => { for (let i = 1; i <= 10; i++) { emit('update-progress', { done: asset.size * i / 10, total: asset.size }); await new Promise((r) => setTimeout(r, 120)); } return '/mock/updates/' + asset.name; },
   install_update: () => { globalThis.__mockInstalled = true; },
@@ -655,7 +655,9 @@ const cmds = {
   ytmusic_install: () => {}, ytmusic_install_state: () => ({ running: false, step: '', done: 0, total: null, error: null, finished: true, status: YT_TOOLS }),
   ytmusic_probe: async () => [{ name: 'yt-dlp\u2019s choice', ok: false, detail: 'lookup 5.8 s, m4a mp4a.40.2; direct: range header like yt dlp 403, range in address 403, windows curl 403' }, { name: 'tv', ok: false, detail: 'lookup 4.1 s, m4a mp4a.40.2; direct: range header like yt dlp 403, range in address 403' }, { name: 'Next', ok: true, detail: 'Now use Save a diagnostic file and send it' }],
   ytmusic_test: async () => [{ name: 'Browse YouTube Music', ok: true, detail: 'Home returned 4 shelves' }, { name: 'Find a song\u2019s audio', ok: true, detail: 'm4a, 128 kbit/s (yt-dlp 2026.10.28)' }, { name: 'Play a few seconds', ok: true, detail: 'read 512 KiB in 0.6 s' }],
-  ytm_account_status: () => ({ signed_in: !!S.ytAcct, account: S.ytAcct ?? null }),
+  ytm_account_status: () => ({ signed_in: !!S.ytAcct, account: S.ytAcct ?? null, last_sync: S.ytSync ?? 0, syncing: false }),
+  ytm_sync: () => { ytAcct(); const first = !S.ytSync; S.ytSync = Math.floor(Date.now() / 1000); return { liked: 24, added: first ? 3 : 0, removed: 0, first, complete: true, at: S.ytSync }; },
+  ytmusic_page_cached: ({ id, params }) => (globalThis.__mockKept && S.ytAcct ? { page: cmds.ytmusic_page({ id, params }), age_secs: 7200 } : null),
   ytm_account: () => { if (!S.ytAcct) throw new Error('Not signed in'); return S.ytAcct; },
   ytm_sign_in_open: () => { ytGate(); setTimeout(() => { S.ytAcct = { name: 'Sample Listener', handle: '@sample', photo: '' }; emit('ytm-signin', { state: 'ok', detail: S.ytAcct }); }, 900); },
   ytm_sign_in_cancel: () => emit('ytm-signin', { state: 'closed', detail: null }),

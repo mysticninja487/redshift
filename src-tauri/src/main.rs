@@ -1064,6 +1064,26 @@ async fn ytm_sign_in_cookies(state: State<'_, AppState>, text: String) -> CmdRes
 
 // ---- YouTube Music account changes (see net::ytwrite) ----
 
+/// Tells the windows a sync finished (the page shows "synced just now"), and that hearts changed if they did.
+fn announce_sync(app: &AppHandle, r: &redshift_core::app::SyncReport) {
+    if r.added + r.removed > 0 {
+        let _ = app.emit("favourites-changed", r.added + r.removed);
+    }
+    let _ = app.emit("ytm-synced", r);
+}
+/// The last copy of Home, Explore or a Library page, shown while the fresh one loads.
+#[tauri::command(async)]
+fn ytmusic_page_cached(state: State<AppState>, id: String, params: Option<String>) -> Option<redshift_core::app::CachedPage> {
+    state.0.ytmusic_page_cached(&id, params.as_deref())
+}
+/// "Sync now": compares the account's liked songs with the hearts here (both ways).
+#[tauri::command]
+async fn ytm_sync(app: AppHandle, state: State<'_, AppState>) -> CmdResult<redshift_core::app::SyncReport> {
+    let core = state.0.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || core.ytmusic_sync()).await.map_err(err)?.map_err(err)?;
+    announce_sync(&app, &r);
+    Ok(r)
+}
 #[tauri::command]
 async fn ytm_save(state: State<'_, AppState>, playlist_id: String, save: bool) -> CmdResult<()> {
     let core = state.0.clone();
@@ -1544,6 +1564,23 @@ fn main() {
                 }
             })?;
 
+            // YouTube Music account: likes made on the account since the last look are hearted here (and likes
+            // taken back are unhearted). A look every minute decides whether the quarter hour is up, so a sign-in
+            // or the switch being turned on is noticed within a minute. Quiet unless something changed.
+            let ytm_core = core.clone();
+            let ytm_handle = app.handle().clone();
+            std::thread::Builder::new().name("ytm-sync".into()).spawn(move || {
+                std::thread::sleep(Duration::from_secs(15));
+                loop {
+                    if ytm_core.ytmusic_sync_due() {
+                        if let Ok(r) = ytm_core.ytmusic_sync() {
+                            announce_sync(&ytm_handle, &r);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            })?;
+
             let tray = core.settings().tray;
             app.manage(AppState(core.clone()));
             sync_tray(app.handle(), tray)?;
@@ -1556,7 +1593,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, ytm_sign_in_open, ytm_sign_in_cancel, ytm_account_status, ytm_account, ytm_sign_in_cookies, ytm_sign_out, ytm_save, ytm_create_playlist, ytm_delete_playlist, ytm_rename_playlist, ytm_playlist_add, ytm_playlist_remove, ytm_follow, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
+            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, ytm_sign_in_open, ytm_sign_in_cancel, ytm_account_status, ytm_account, ytm_sign_in_cookies, ytm_sign_out, ytm_save, ytm_sync, ytmusic_page_cached, ytm_create_playlist, ytm_delete_playlist, ytm_rename_playlist, ytm_playlist_add, ytm_playlist_remove, ytm_follow, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
             queue_append, queue_play_next, queue_remove, queue_move, queue_clear, player_state, queue_view,
             get_settings, set_volume, set_muted, set_shuffle, set_repeat, set_crossfade_secs, set_rate, set_replaygain, set_exclusive, set_bit_perfect,
             output_devices, set_output_device,
