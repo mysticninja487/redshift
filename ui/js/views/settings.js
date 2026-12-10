@@ -26,6 +26,7 @@ import { mount as mountEq } from '../panels/eq.js';
 import { confirmDialog } from '../ui/dialog.js';
 import { aboutBlock, openHelp } from '../ui/help.js';
 import { LANGUAGES } from '../i18n.js';
+import { scrobbleGroup } from '../scrobbling.js';
 import { outputLine, pathVerdict } from '../output.js';
 import { MAX_PITCH, MAX_SPEED, MIN_SPEED, formatPitch, formatSpeed, getRate, isNormal, resetRate, setRate } from '../rate.js';
 
@@ -626,6 +627,7 @@ export function mountSettings(root) {
           h('p', { class: 'hint' }, 'The Archive is a free public library: live concert recordings, netlabel releases and public-domain audio. Some items can be taken down or restricted, and those cannot be played.'),
           h('div', { class: 'set-row set-actions' }, button('Visit the Live Music Archive', () => act(api.openProjectPage('https://archive.org/details/etree'))))),
         youtubeGroup,
+        scrobbleGroup({ row, group, online: () => !!o.enabled }),
         group('Lyrics',
           flag('lyrics', 'Look up lyrics online', 'Finds lyrics at BetterLyrics (api.betterlyrics.org) and LRCLIB (lrclib.net), two free community services. They are sent the song\u2019s title, artist, album and length in seconds, plus your IP address and the name and version of this app, as with any website.'),
           row('Lyrics service', segmented({ label: 'Lyrics service', options: [{ value: 'auto', label: 'Automatic' }, { value: 'better_lyrics', label: 'BetterLyrics' }, { value: 'lrclib', label: 'LRCLIB' }], value: o.lyrics_provider, onChange: (v) => setOnline({ lyrics_provider: v }) }),

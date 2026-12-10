@@ -50,9 +50,11 @@ const THUMB_CACHE_BYTES: usize = 24 * 1024 * 1024;
 
 pub const SETTINGS_FILE: &str = "settings.json";
 mod archive;
+mod scrobble;
 mod server;
 mod ytmusic;
 pub use ytmusic::{AccountStatus, CachedPage, InstallState, SyncReport, TestStep, YtSong};
+pub use scrobble::{ScrobbleService, ScrobbleStatus};
 pub use server::{ServerAlbumView, ServerArtistView, ServerPlaylistView, ServerSettings};
 
 const STATIONS_FILE: &str = "stations.json";
@@ -431,6 +433,7 @@ pub struct App {
     /// The Internet Archive: the details of songs seen there and their covers.
     archive: Mutex<archive::ArchiveState>,
     ytm: Mutex<ytmusic::YtmState>,
+    scrobble: Mutex<scrobble::ScrobbleState>,
     /// Keeps the Discord profile line right; see [`crate::presence`].
     presence: Mutex<crate::presence::Runner>,
     /// The title, artist and album of the song on Discord, so the file is not read every second.
@@ -460,12 +463,13 @@ impl App {
         let net = Arc::new(Net::new(
             net::cache_dir_in(&data_dir),
             &format!("Redshift/{} (+https://github.com/{})", env!("CARGO_PKG_VERSION"), updates::REPO),
-            &[lrclib::HOST, betterlyrics::HOST, updates::HOST, updates::DOWNLOAD_HOSTS[0], updates::DOWNLOAD_HOSTS[1], updates::DOWNLOAD_HOSTS[2], artwork::HOST, remote_playlist::DEEZER_HOST, remote_playlist::SPOTIFY_HOST, remote_playlist::YOUTUBE_HOST, radiobrowser::HOSTS[0], radiobrowser::HOSTS[1], radiobrowser::HOSTS[2]],
+            &[lrclib::HOST, betterlyrics::HOST, updates::HOST, updates::DOWNLOAD_HOSTS[0], updates::DOWNLOAD_HOSTS[1], updates::DOWNLOAD_HOSTS[2], artwork::HOST, remote_playlist::DEEZER_HOST, remote_playlist::SPOTIFY_HOST, remote_playlist::YOUTUBE_HOST, radiobrowser::HOSTS[0], radiobrowser::HOSTS[1], radiobrowser::HOSTS[2], net::scrobble::LISTENBRAINZ_HOST, net::scrobble::LASTFM_HOST],
         ));
         net.set_enabled(settings.online.enabled);
         let (server_state, server_config) = server::ServerState::load(&data_dir);
         let archive_state = archive::ArchiveState::load(&data_dir);
         let ytm_state = ytmusic::YtmState::load(&data_dir);
+        let scrobble_state = scrobble::ScrobbleState::load(&data_dir);
         net.set_server(Some(&server_config));
         player_config.net = Some(net.clone());
         let saved_device = settings.device.clone();
@@ -523,6 +527,7 @@ impl App {
             server: Mutex::new(server_state),
             archive: Mutex::new(archive_state),
             ytm: Mutex::new(ytm_state),
+            scrobble: Mutex::new(scrobble_state),
             presence: Mutex::new(crate::presence::Runner::default()),
             presence_meta: Mutex::new(None),
             presence_cover: Mutex::new(None),
@@ -1439,6 +1444,8 @@ impl App {
             guard.1 = Some(now);
             (guard.0.tick(current.as_ref(), playing, pos, dt, f64::from(self.settings.lock().count_percent.clamp(1, 100)) / 100.0), dt)
         };
+        // The scrobbling services get their own count (half the song or four minutes); radio is left out inside.
+        self.scrobble_tick(current.as_ref(), playing, pos, dt);
         // A radio station isn't a song in the library: it stays out of history and stats.
         let current = current.filter(|c| !crate::util::is_url(&c.path));
         if let Some(cur) = &current {
@@ -1808,16 +1815,16 @@ impl Drop for App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::engine::OfflineConfig;
     use std::sync::Arc;
 
-    fn fixture(name: &str) -> PathBuf {
+    pub(crate) fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
     }
 
-    fn offline() -> PlayerConfig {
+    pub(crate) fn offline() -> PlayerConfig {
         PlayerConfig { device: None, offline: Some(OfflineConfig { sample_rate: 48_000, sink: Arc::new(Mutex::new(Vec::new())), speed: 4.0 }), ..Default::default() }
     }
 

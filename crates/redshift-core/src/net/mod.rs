@@ -29,6 +29,7 @@ pub mod radiobrowser;
 pub mod archive;
 pub mod ranged;
 pub mod remote_playlist;
+pub mod scrobble;
 pub mod subsonic;
 pub mod updates;
 pub mod ytauth;
@@ -90,11 +91,15 @@ pub struct Request<'a> {
     pub accept: Option<&'a str>,
     /// A JSON body: the request is then a POST (never cached, and redirects are not followed).
     pub post_json: Option<&'a str>,
+    /// A form body (`a=1&b=2`, already percent-encoded): the request is then a POST, like `post_json`.
+    pub post_form: Option<&'a str>,
+    /// The value of an `Authorization` header, for services that take a token that way.
+    pub auth: Option<&'a str>,
 }
 
 impl<'a> Request<'a> {
     pub fn new(url: &'a str, purpose: &'a str) -> Self {
-        Self { url, purpose, cache_ttl: None, miss_ttl: None, max_body: None, accept: None, post_json: None }
+        Self { url, purpose, cache_ttl: None, miss_ttl: None, max_body: None, accept: None, post_json: None, post_form: None, auth: None }
     }
     /// Accept a reply up to this many bytes (a web page can be larger than the usual limit).
     pub fn max_body(mut self, bytes: u64) -> Self {
@@ -107,6 +112,14 @@ impl<'a> Request<'a> {
     }
     pub fn post_json(mut self, body: &'a str) -> Self {
         self.post_json = Some(body);
+        self
+    }
+    pub fn post_form(mut self, body: &'a str) -> Self {
+        self.post_form = Some(body);
+        self
+    }
+    pub fn auth(mut self, value: &'a str) -> Self {
+        self.auth = Some(value);
         self
     }
     pub fn cached_for(mut self, ttl: Duration) -> Self {
@@ -230,6 +243,7 @@ pub struct Net {
     enabled: AtomicBool,
     /// Lets streams come from this computer (tests); never on in the app.
     allow_local: AtomicBool,
+    loopback_ok: AtomicBool,
     /// The same rules with time for a large file.
     download_agent: ureq::Agent,
     cache_dir: PathBuf,
@@ -242,6 +256,17 @@ fn now_secs() -> u64 {
 
 fn is_loopback(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
+}
+
+/// A form body for the request log: what is sent, without the secrets (the session key, the signature, a password, the key).
+fn redact_form(body: &str) -> String {
+    body.split('&')
+        .map(|kv| match kv.split_once('=') {
+            Some((k, _)) if matches!(k, "sk" | "api_sig" | "password" | "api_key" | "token") => format!("{k}=…"),
+            _ => kv.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 /// Stable file name for a cached URL (FNV-1a over the bytes; the cache is not a security boundary).
@@ -304,6 +329,7 @@ impl Net {
             salt_counter: AtomicU64::new(0),
             enabled: AtomicBool::new(false),
             allow_local: AtomicBool::new(false),
+            loopback_ok: AtomicBool::new(false),
             cache_dir: cache_dir.into(),
             log: Mutex::new(VecDeque::new()),
         };
@@ -321,6 +347,12 @@ impl Net {
     }
 
     #[doc(hidden)]
+    /// Lets requests go to a server on this computer, whatever the host list says. Tests only.
+    #[doc(hidden)]
+    pub fn allow_loopback_for_tests(&self) {
+        self.loopback_ok.store(true, Ordering::Relaxed);
+    }
+
     pub fn allow_local_streams(&self, on: bool) {
         self.allow_local.store(on, Ordering::Relaxed);
     }
@@ -368,7 +400,7 @@ impl Net {
         if !(scheme == "https" || (scheme == "http" && is_loopback(&host))) {
             return Err(Error::Network("only secure (https) addresses are allowed".into()));
         }
-        if !self.hosts.iter().any(|h| *h == host) {
+        if !self.hosts.iter().any(|h| *h == host) && !(self.loopback_ok.load(Ordering::Relaxed) && is_loopback(&host)) {
             return Err(Error::Network(format!("{host} is not one of the places Redshift may contact")));
         }
         Ok(host)
@@ -428,7 +460,7 @@ impl Net {
             }
         }
         // What a POST sends is in its body, so the log shows the body as well as the address.
-        let shown = req.post_json.map(|b| format!("{} (POST {})", req.url, b));
+        let shown = req.post_json.map(|b| format!("{} (POST {})", req.url, b)).or_else(|| req.post_form.map(|b| format!("{} (POST {})", req.url, redact_form(b))));
         let logged = Request { url: shown.as_deref().unwrap_or(req.url), ..*req };
         let req_log = &logged;
         match self.fetch(req) {
@@ -609,13 +641,26 @@ impl Net {
         let mut retried = false;
         loop {
             self.check_url(&url)?;
-            let mut resp = match req.post_json {
-                Some(body) => self.agent.post(&url).header("Accept", accept).header("Content-Type", "application/json").send(body),
-                None => self.agent.get(&url).header("Accept", accept).call(),
+            let mut resp = match (req.post_json, req.post_form) {
+                (Some(body), _) => {
+                    let mut r = self.agent.post(&url).header("Accept", accept).header("Content-Type", "application/json");
+                    if let Some(a) = req.auth {
+                        r = r.header("Authorization", a);
+                    }
+                    r.send(body)
+                }
+                (None, Some(body)) => self.agent.post(&url).header("Accept", accept).header("Content-Type", "application/x-www-form-urlencoded").send(body),
+                (None, None) => {
+                    let mut r = self.agent.get(&url).header("Accept", accept);
+                    if let Some(a) = req.auth {
+                        r = r.header("Authorization", a);
+                    }
+                    r.call()
+                }
             }
             .map_err(|e| Error::Network(e.to_string()))?;
             let status = resp.status().as_u16();
-            if matches!(status, 301 | 302 | 307 | 308) && req.post_json.is_some() {
+            if matches!(status, 301 | 302 | 307 | 308) && (req.post_json.is_some() || req.post_form.is_some()) {
                 return Err(Error::Network("the service redirected a request that cannot be repeated".into()));
             }
             if matches!(status, 301 | 302 | 307 | 308) {

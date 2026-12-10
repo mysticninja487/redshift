@@ -1084,6 +1084,35 @@ async fn ytm_sync(app: AppHandle, state: State<'_, AppState>) -> CmdResult<redsh
     announce_sync(&app, &r);
     Ok(r)
 }
+// ---- scrobbling (ListenBrainz, Last.fm) ----
+
+#[tauri::command(async)]
+fn scrobble_status(state: State<AppState>) -> redshift_core::app::ScrobbleStatus {
+    state.0.scrobble_status()
+}
+#[tauri::command]
+async fn scrobble_connect_listenbrainz(state: State<'_, AppState>, token: String) -> CmdResult<redshift_core::app::ScrobbleStatus> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.scrobble_connect_listenbrainz(&token)).await.map_err(err)?.map_err(err)
+}
+#[tauri::command]
+async fn scrobble_connect_lastfm(state: State<'_, AppState>, key: String, secret: String, user: String, password: String) -> CmdResult<redshift_core::app::ScrobbleStatus> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.scrobble_connect_lastfm(&key, &secret, &user, &password)).await.map_err(err)?.map_err(err)
+}
+#[tauri::command(async)]
+fn scrobble_set_enabled(state: State<AppState>, service: String, on: bool) -> redshift_core::app::ScrobbleStatus {
+    state.0.scrobble_set_enabled(&service, on)
+}
+#[tauri::command(async)]
+fn scrobble_disconnect(state: State<AppState>, service: String) -> redshift_core::app::ScrobbleStatus {
+    state.0.scrobble_disconnect(&service)
+}
+#[tauri::command]
+async fn scrobble_send_now(state: State<'_, AppState>) -> CmdResult<redshift_core::app::ScrobbleStatus> {
+    let core = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || core.scrobble_send_now()).await.map_err(err)
+}
 #[tauri::command]
 async fn ytm_save(state: State<'_, AppState>, playlist_id: String, save: bool) -> CmdResult<()> {
     let core = state.0.clone();
@@ -1287,6 +1316,9 @@ fn open_project_page(url: String) -> CmdResult<()> {
     let ours = url.starts_with("https://github.com/mysticninja487/redshift") || url == "https://better-lyrics.boidu.dev" || url.starts_with("https://better-lyrics.boidu.dev/")
         // An Internet Archive item page (to credit the source) and the licence text an item names.
         || url.starts_with("https://archive.org/details/")
+        // Where a person gets their own scrobbling token or API key.
+        || url == "https://listenbrainz.org/settings/"
+        || url == "https://www.last.fm/api/account/create"
         || url.starts_with("https://creativecommons.org/licenses/")
         || url.starts_with("https://creativecommons.org/publicdomain/");
     if !ours || url.chars().any(|c| c.is_whitespace() || c == '"' || c == '^' || c == '`') {
@@ -1593,6 +1625,14 @@ fn main() {
                 }
             })?;
 
+            // Scrobbling: sends what is waiting (a song just heard, or what could not be sent before) from a thread of
+            // its own, since it waits on the network.
+            let scrobble_core = core.clone();
+            std::thread::Builder::new().name("scrobble".into()).spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(3));
+                scrobble_core.scrobble_work();
+            })?;
+
             let tray = core.settings().tray;
             app.manage(AppState(core.clone()));
             sync_tray(app.handle(), tray)?;
@@ -1605,7 +1645,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, ytm_sign_in_open, ytm_sign_in_cancel, ytm_account_status, ytm_account, ytm_sign_in_cookies, ytm_sign_out, ytm_save, ytm_sync, ytmusic_page_cached, ytm_create_playlist, ytm_delete_playlist, ytm_rename_playlist, ytm_playlist_add, ytm_playlist_remove, ytm_follow, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
+            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, ytm_sign_in_open, ytm_sign_in_cancel, ytm_account_status, ytm_account, ytm_sign_in_cookies, ytm_sign_out, ytm_save, ytm_sync, scrobble_status, scrobble_connect_listenbrainz, scrobble_connect_lastfm, scrobble_set_enabled, scrobble_disconnect, scrobble_send_now, ytmusic_page_cached, ytm_create_playlist, ytm_delete_playlist, ytm_rename_playlist, ytm_playlist_add, ytm_playlist_remove, ytm_follow, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
             queue_append, queue_play_next, queue_remove, queue_move, queue_clear, player_state, queue_view,
             get_settings, set_volume, set_muted, set_shuffle, set_repeat, set_crossfade_secs, set_rate, set_replaygain, set_exclusive, set_bit_perfect,
             output_devices, set_output_device,

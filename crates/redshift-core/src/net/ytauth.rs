@@ -264,19 +264,19 @@ mod dpapi {
 /// Redshift is a Windows app and keeps the account sealed with the Windows data protection. On
 /// other systems (where only the tests run) the stand-in below keeps the bytes as they are.
 #[cfg(windows)]
-fn protect(plain: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn protect(plain: &[u8]) -> Result<Vec<u8>> {
     dpapi::protect(plain).ok_or_else(|| Error::Network("Windows would not protect the sign-in, so it was not saved".into()))
 }
 #[cfg(windows)]
-fn unprotect(sealed: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn unprotect(sealed: &[u8]) -> Result<Vec<u8>> {
     dpapi::unprotect(sealed).ok_or_else(|| Error::Network("the saved sign-in cannot be opened by this Windows user".into()))
 }
 #[cfg(not(windows))]
-fn protect(plain: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn protect(plain: &[u8]) -> Result<Vec<u8>> {
     Ok(plain.to_vec())
 }
 #[cfg(not(windows))]
-fn unprotect(sealed: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn unprotect(sealed: &[u8]) -> Result<Vec<u8>> {
     Ok(sealed.to_vec())
 }
 

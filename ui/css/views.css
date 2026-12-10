@@ -251,3 +251,9 @@ html[data-split="true"] .dc-dock { position: fixed; top: 84px; right: calc(var(-
 .out-note { font-size: .8rem; line-height: 1.4; color: var(--fg2); }
 .out-note.perfect { color: var(--accent); }
 .out-note.warn { color: var(--fg); }
+
+/* Settings > Online > Scrobbling */
+.scrobble-box { display: flex; flex-direction: column; gap: 4px; }
+.scrobble-sub { margin: 18px 0 2px; font-size: .95rem; font-weight: 600; }
+.scrobble-sub:first-child { margin-top: 4px; }
+.scrobble-box .hint { margin: 2px 0 6px; }
