@@ -30,6 +30,17 @@ const said = (r) => (r.added + r.removed === 0
   ? 'Everything is up to date'
   : [r.added ? `${plural(r.added, 'liked song')} added to your favourites` : '', r.removed ? `${plural(r.removed, 'like')} taken back` : ''].filter(Boolean).join(', '));
 
+/** A look at the account's likes without a message: when the Library opens and the last look is more than a minute old. */
+export async function syncQuietly() {
+  if (!ytAccount.signedIn || ytAccount.syncing || Date.now() / 1000 - ytAccount.lastSync < 60) return null;
+  ytAccount.syncing = true; changed();
+  try {
+    const r = await api.ytmSync();
+    applySync(r);
+    return r;
+  } catch { ytAccount.syncing = false; changed(); return null; }
+}
+
 /** "Sync now": compares the account's liked songs with the hearts here, both ways. */
 export async function syncNow() {
   if (!ytAccount.signedIn || ytAccount.syncing) return null;

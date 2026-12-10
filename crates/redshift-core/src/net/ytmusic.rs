@@ -218,6 +218,11 @@ impl Net {
         }
     }
 
+    /// Writes a line to the request log (so a diagnostic shows what happened) without sending anything.
+    pub fn ytm_note(&self, text: &str) {
+        self.record_ytm_public(text, "https://music.youtube.com/", None, None);
+    }
+
     /// Switches the own song lookup off for a while (yt-dlp does the songs); it is tried again after a few minutes.
     pub(super) fn ytm_native_off(&self) {
         self.ytm.native_off_at.store(super::now_secs(), Ordering::Relaxed);

@@ -34,7 +34,7 @@ const PAGES_DIR: &str = "ytmusic-pages";
 const PAGES_KEEP: usize = 24;
 const PAGE_MAX_BYTES: usize = 2_000_000;
 /// How often the account is checked for new likes while signed in.
-const SYNC_EVERY_SECS: u64 = 900;
+const SYNC_EVERY_SECS: u64 = 300;
 const LIKES_MAX: usize = 3000;
 
 /// What is remembered about a song.
@@ -267,12 +267,18 @@ impl App {
 
     /// Time for the regular check of the account (signed in, switched on, not checked for a while)?
     pub fn ytmusic_sync_due(&self) -> bool {
+        self.ytmusic_sync_due_after(SYNC_EVERY_SECS)
+    }
+
+    /// The same for a shorter wait: used when the window comes back into focus (the person may have been liking
+    /// songs on the website meanwhile).
+    pub fn ytmusic_sync_due_after(&self, min_age_secs: u64) -> bool {
         let o = self.online();
         if !(o.enabled && o.ytmusic && o.ytmusic_sync_likes) || !self.net.ytm_signed_in() {
             return false;
         }
         let st = self.ytm.lock();
-        !st.syncing && now_secs().saturating_sub(st.last_try) >= SYNC_EVERY_SECS
+        !st.syncing && now_secs().saturating_sub(st.last_try) >= min_age_secs
     }
 
     /// Compares the account's liked songs with the hearts here, both ways: a song liked there since the last
@@ -362,6 +368,14 @@ impl App {
             }
             let _ = write_json_atomic(&file, &keep);
         }
+        self.net.ytm_note(&format!(
+            "YouTube Music: synced likes ({} on the account{}; {} hearted here, {} unhearted here{})",
+            liked.len(),
+            if complete { "" } else { ", list not read to the end" },
+            add.len(),
+            remove.len(),
+            if before.is_none() { "; first sync, nothing is taken away" } else { "" }
+        ));
         Ok(SyncReport { liked: liked.len(), added: add.len(), removed: remove.len(), first: before.is_none(), complete, at: now_secs() })
     }
 
@@ -419,7 +433,21 @@ impl App {
             return Ok(());
         }
         self.ytmusic_gate()?;
-        self.net.ytm_rate_song(&id, if like { crate::net::ytwrite::Rating::Like } else { crate::net::ytwrite::Rating::None })
+        self.net.ytm_rate_song(&id, if like { crate::net::ytwrite::Rating::Like } else { crate::net::ytwrite::Rating::None })?;
+        self.likes_baseline_touch(&id, like);
+        Ok(())
+    }
+
+    /// Keeps the list of likes the last sync saw in step with a like made here: otherwise a song hearted here and taken
+    /// back on the website before the next sync would look like it had never been liked, and its heart would stay.
+    fn likes_baseline_touch(&self, id: &str, like: bool) {
+        let file = self.data_dir.join(LIKES_FILE);
+        let Some(mut ids) = fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok()) else { return };
+        ids.retain(|i| i != id);
+        if like {
+            ids.push(id.to_string());
+        }
+        let _ = write_json_atomic(&file, &ids);
     }
 
     /// Saves an album or playlist to the library, or takes it out.
@@ -1033,6 +1061,27 @@ mod tests {
         app.ytmusic_sign_out();
         assert_eq!(app.ytmusic_account_status().last_sync, 0);
         assert!(!dir.path().join("ytmusic-likes.json").exists());
+    }
+
+    #[test]
+    fn a_heart_made_here_and_taken_back_on_the_website_before_the_next_sync_loses_its_heart() {
+        use crate::net::testserver::*;
+        let dir = tempfile::tempdir().unwrap();
+        let app = open(dir.path());
+        on(&app, true);
+        let (a, b) = ("dQw4w9WgXcQ", "9bZkp7q19f0");
+        let s = start(vec![reply(200, &liked_reply(&[a])), reply(200, "{}"), reply(200, &liked_reply(&[a]))]);
+        app.net.set_ytmusic_base_for_tests(&s.base);
+        app.net.ytm_load_account(dir.path().join("acct.bin"));
+        app.net.ytm_assume_signed_in_for_tests("SID=s1; SAPISID=k/1; __Secure-3PSID=s3");
+        app.ytmusic_sync().unwrap();
+        // liked here (the heart and the like on the account), then the like is taken back on the website
+        let pb = ytmusic_song_path(b);
+        app.set_favourite(&[pb.clone()], true);
+        app.ytmusic_like(&pb, true).unwrap();
+        let r = app.ytmusic_sync().unwrap();
+        assert_eq!((r.added, r.removed), (0, 1), "{r:?}");
+        assert!(!app.favourite_paths().contains(&pb));
     }
 
     #[test]

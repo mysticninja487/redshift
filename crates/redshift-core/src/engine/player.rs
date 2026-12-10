@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::mixer::{Command, Event, Mixer, MixerPorts, Shared, Track, PROC_CROSSFADE, PROC_EQ, PROC_GAIN, PROC_LIMITER, PROC_SPEED, PROC_VOLUME};
 use super::output::{start_output, DeviceOpts, OutputHandle, OutputInfo, OutputKind};
-use super::source::{open_decoder, open_source, wait_ready, SourceInfo};
+use super::source::{open_decoder, open_source, wait_ready, DecodedSource, SourceInfo};
 use crate::decode::live::{self, LiveNow, SharedNow};
 use crate::dsp::eq::EqParams;
 use crate::dsp::spectrum::{Analyzer, SpectrumConfig, VizFrame, VizTap};
@@ -244,7 +244,66 @@ enum Msg {
     SetExclusive(bool),
     /// The ReplayGain settings changed: reload what's loaded so the new gain applies now.
     ReplayGainChanged,
+    /// A helper thread finished opening a stream (a song from the internet): see `Core::spawn_open`.
+    Opened(Box<OpenDone>),
     Shutdown,
+}
+
+/// What a helper thread hands back after opening a stream.
+struct OpenDone {
+    ticket: u64,
+    load_id: u64,
+    result: Result<Opened>,
+}
+
+struct Opened {
+    source: DecodedSource,
+    info: SourceInfo,
+    now: Option<SharedNow>,
+}
+
+/// Opens a stream and waits until a little of it is buffered. Slow (a song lookup, a connection,
+/// the first bytes), so it runs on its own thread and never on the control thread.
+fn open_streamed(net: Arc<crate::net::Net>, path: &Path, rate: u32, start_secs: f64, load_id: u64, errors: Sender<(u64, String)>) -> Result<Opened> {
+    let (source, info, now) = if crate::util::is_url(path) {
+        let url = path.to_string_lossy().trim().to_string();
+        let now = SharedNow::default();
+        let decoder = live::open(net, &url, now.clone())?;
+        let (source, info) = open_decoder(Box::new(decoder), rate, 0.0, load_id, errors)?;
+        (source, info, Some(now))
+    } else {
+        let origin = crate::decode::remote::origin_of(path).ok_or(Error::Offline)?;
+        let decoder = crate::decode::remote::open_origin(net, origin)?;
+        let (source, info) = open_decoder(decoder, rate, start_secs, load_id, errors)?;
+        (source, info, None)
+    };
+    wait_ready(&source, (rate as f64 * PRELOAD_SECS) as usize, Duration::from_secs(6));
+    Ok(Opened { source, info, now })
+}
+
+/// Songs that come over the network: a web address, or a song on a server, the Internet Archive or YouTube Music.
+fn is_streamed(path: &Path) -> bool {
+    crate::util::is_url(path) || crate::decode::remote::origin_of(path).is_some()
+}
+
+/// How a start request is to go on once the song is open.
+#[derive(Clone, Copy)]
+struct StartReq {
+    start_secs: f64,
+    fade_ms: u32,
+    autoplay: bool,
+    skip_on_error: bool,
+    announce: bool,
+    attempts: usize,
+}
+
+/// A stream being opened on a helper thread to become the current song.
+struct Opening {
+    ticket: u64,
+    entry: QueueEntry,
+    req: StartReq,
+    /// The device was already switched to the song's rate once for this one.
+    rematched: bool,
 }
 
 /// The handle the application holds. Cheap to share by reference.
@@ -319,6 +378,10 @@ impl Player {
             next_load: None,
             failed_next: None,
             last_device_recovery: None,
+            tx: tx.clone(),
+            open_ticket: 0,
+            opening: None,
+            opening_next: None,
         };
         let thread = thread::Builder::new()
             .name("redshift-control".into())
@@ -654,6 +717,14 @@ struct Core {
     /// An entry that failed to preload, so we don't retry it on every event.
     failed_next: Option<EntryId>,
     last_device_recovery: Option<Instant>,
+    /// Sends this thread a message (the helper threads that open streams report back this way).
+    tx: Sender<Msg>,
+    /// Counts opens; an answer carrying an older number than the open it belongs to is stale.
+    open_ticket: u64,
+    /// The song being opened to play now. The old one keeps playing and every control keeps working meanwhile.
+    opening: Option<Opening>,
+    /// The follow-up being opened ahead of time, as (ticket, entry).
+    opening_next: Option<(u64, EntryId)>,
 }
 
 impl Core {
@@ -750,69 +821,222 @@ impl Core {
     }
 
     /// Starts the queue's current entry. With `skip_on_error`, unplayable entries are reported and
-    /// passed over. Returns whether something is now playing.
-    fn start_current(&mut self, mut start_secs: f64, fade_ms: u32, autoplay: bool, skip_on_error: bool, announce: bool) -> bool {
-        let mut attempts = 0;
+    /// passed over. Returns whether something is now playing (or being opened to play).
+    ///
+    /// A song from the internet is opened on a helper thread: the old song keeps playing and every
+    /// control stays live until `on_opened` gets the answer. A local file opens right here.
+    fn start_current(&mut self, start_secs: f64, fade_ms: u32, autoplay: bool, skip_on_error: bool, announce: bool) -> bool {
+        self.cancel_opens();
+        self.begin_start(StartReq { start_secs, fade_ms, autoplay, skip_on_error, announce, attempts: 0 })
+    }
+
+    /// Forgets every open still under way; whatever it brings back is dropped.
+    fn cancel_opens(&mut self) {
+        self.open_ticket += 1;
+        self.opening = None;
+        self.opening_next = None;
+    }
+
+    /// Starts opening `entry` on a helper thread. Returns the ticket its answer will carry.
+    fn spawn_open(&mut self, entry: &QueueEntry, start_secs: f64) -> Result<u64> {
+        let net = self.config.net.clone().ok_or(Error::Offline)?;
+        self.open_ticket += 1;
+        let ticket = self.open_ticket;
+        let load_id = self.next_load_id;
+        self.next_load_id += 1;
+        let (rate, path) = (self.rate(), entry.path.clone());
+        let (tx, errors) = (self.tx.clone(), self.decode_errors_tx.clone());
+        thread::Builder::new().name("redshift-open".into()).spawn(move || {
+            let result = open_streamed(net, &path, rate, start_secs, load_id, errors);
+            let _ = tx.send(Msg::Opened(Box::new(OpenDone { ticket, load_id, result })));
+        })?;
+        Ok(ticket)
+    }
+
+    fn begin_start(&mut self, mut req: StartReq) -> bool {
         loop {
             let Some(entry) = self.queue.current().cloned() else {
                 self.halt();
                 return false;
             };
-            let mut loaded = self.load(&entry, start_secs);
-            if let Ok(track) = &loaded {
-                let src_rate = self.infos.get(&track.id).map(|i| i.source_rate);
-                if let Some(src_rate) = src_rate {
-                    if self.match_rate(src_rate) {
-                        // The device now runs at the song's rate; open the song again for it.
-                        loaded = self.load(&entry, start_secs);
+            let failure = if is_streamed(&entry.path) {
+                match self.spawn_open(&entry, req.start_secs) {
+                    Ok(ticket) => {
+                        self.opening = Some(Opening { ticket, entry, req, rematched: false });
+                        // A follow-up loaded for the old song must not join in while this one opens.
+                        if self.next_load.take().is_some() {
+                            self.send(Command::SetNext(None));
+                        }
+                        return true;
                     }
+                    Err(e) => e,
+                }
+            } else {
+                let mut loaded = self.load(&entry, req.start_secs);
+                if let Ok(track) = &loaded {
+                    let src_rate = self.infos.get(&track.id).map(|i| i.source_rate);
+                    if let Some(src_rate) = src_rate {
+                        if self.match_rate(src_rate) {
+                            // The device now runs at the song's rate; open the song again for it.
+                            loaded = self.load(&entry, req.start_secs);
+                        }
+                    }
+                }
+                match loaded {
+                    Ok(track) => {
+                        self.finish_start(track, &entry, req);
+                        return true;
+                    }
+                    Err(e) => e,
+                }
+            };
+            if !self.start_failed(&entry, &failure, &mut req) {
+                return false;
+            }
+        }
+    }
+
+    /// An entry would not open: says so, and decides whether to try the next one. False means playback stopped.
+    fn start_failed(&mut self, entry: &QueueEntry, e: &Error, req: &mut StartReq) -> bool {
+        self.emit(PlayerEvent::Error { message: format!("{}: {e}", file_name(&entry.path)) });
+        req.attempts += 1;
+        // Three songs in a row that cannot be played stop it: skipping through a whole queue helps nobody.
+        if !req.skip_on_error || req.attempts >= self.queue.len().min(3) || self.queue.advance().is_none() {
+            self.halt();
+            return false;
+        }
+        req.start_secs = 0.0;
+        true
+    }
+
+    /// Hands an opened song to the mixer.
+    fn finish_start(&mut self, track: Track, entry: &QueueEntry, req: StartReq) {
+        let fade_frames = (self.rate() as u64 * req.fade_ms as u64 / 1000) as u32;
+        let id = track.id;
+        self.current_load = Some(id);
+        self.started = Some((Instant::now(), req.start_secs));
+        self.failed_next = None;
+        self.send(Command::Start { track, fade_frames });
+        // The mixer keeps a preloaded follow-up across a Start, but load ids only ever go
+        // up (see `on_mixer_event`). A follow-up loaded before this track would look like
+        // stale news when the music joins into it: the queue would stay on this track while
+        // the next one played, and a seek would then restart this one. So drop it; the
+        // `refresh_next` below loads it again with a newer id.
+        if self.next_load.is_some_and(|(n, _)| n < id) {
+            self.send(Command::SetNext(None));
+            self.next_load = None;
+        }
+        if req.autoplay {
+            self.send(Command::Play);
+        }
+        // The mixer keeps its preloaded next track across a Start; this only swaps it
+        // if the queue now says something else should follow.
+        self.refresh_next();
+        self.publish();
+        if req.announce {
+            self.emit(PlayerEvent::TrackChanged { entry_id: Some(entry.id) });
+        }
+    }
+
+    /// A helper thread finished opening a stream.
+    fn on_opened(&mut self, done: OpenDone) {
+        let OpenDone { ticket, load_id, result } = done;
+        if self.opening_next.is_some_and(|(t, _)| t == ticket) {
+            let (_, entry_id) = self.opening_next.take().unwrap_or((0, 0));
+            self.next_opened(entry_id, load_id, result);
+            return;
+        }
+        let Some(op) = self.opening.take() else { return };
+        if op.ticket != ticket {
+            self.opening = Some(op);
+            return; // an answer for something since abandoned
+        }
+        let Opening { entry, mut req, rematched, .. } = op;
+        // Keep the queue and the entry in step: something may have moved the queue on in the meantime (it cancels the open, so this holds).
+        match result {
+            Ok(opened) => {
+                if !rematched && self.match_rate(opened.info.source_rate) {
+                    // The device now runs at the song's rate; open the song again for it.
+                    drop(opened);
+                    match self.spawn_open(&entry, req.start_secs) {
+                        Ok(ticket) => {
+                            self.opening = Some(Opening { ticket, entry, req, rematched: true });
+                            return;
+                        }
+                        Err(e) => {
+                            if self.start_failed(&entry, &e, &mut req) {
+                                self.begin_start(req);
+                            }
+                            return;
+                        }
+                    }
+                }
+                let Opened { source, info, now } = opened;
+                if let Some(now) = now {
+                    self.live_loads.write().insert(load_id, now);
+                }
+                self.loads.insert(load_id, entry.id);
+                let track = Track {
+                    id: load_id,
+                    source: Box::new(source),
+                    total_frames: info.total_frames,
+                    start_frame: info.start_frame,
+                    gain: 1.0,
+                    bits: info.bits_per_sample.and_then(|b| u8::try_from(b).ok()),
+                };
+                self.infos.insert(load_id, info);
+                self.finish_start(track, &entry, req);
+            }
+            Err(e) => {
+                if self.start_failed(&entry, &e, &mut req) {
+                    self.begin_start(req);
                 }
             }
-            let fade_frames = (self.rate() as u64 * fade_ms as u64 / 1000) as u32;
-            match loaded {
-                Ok(track) => {
-                    let id = track.id;
-                    self.current_load = Some(id);
-                    self.started = Some((Instant::now(), start_secs));
-                    self.failed_next = None;
-                    self.send(Command::Start { track, fade_frames });
-                    // The mixer keeps a preloaded follow-up across a Start, but load ids only ever go
-                    // up (see `on_mixer_event`). A follow-up loaded before this track would look like
-                    // stale news when the music joins into it: the queue would stay on this track while
-                    // the next one played, and a seek would then restart this one. So drop it; the
-                    // `refresh_next` below loads it again with a newer id.
-                    if self.next_load.is_some_and(|(n, _)| n < id) {
-                        self.send(Command::SetNext(None));
-                        self.next_load = None;
-                    }
-                    if autoplay {
-                        self.send(Command::Play);
-                    }
-                    // The mixer keeps its preloaded next track across a Start; this only swaps it
-                    // if the queue now says something else should follow.
+        }
+    }
+
+    /// The preloaded follow-up finished opening.
+    fn next_opened(&mut self, entry_id: EntryId, load_id: u64, result: Result<Opened>) {
+        let Some(entry) = self.queue.peek_next().cloned().filter(|e| e.id == entry_id) else { return };
+        match result {
+            Ok(opened) => {
+                if self.current_load.is_some_and(|cur| load_id < cur) {
+                    // Opened for a song that has since been replaced; load ids only ever go up.
                     self.refresh_next();
-                    self.publish();
-                    if announce {
-                        self.emit(PlayerEvent::TrackChanged { entry_id: Some(entry.id) });
-                    }
-                    return true;
+                    return;
                 }
-                Err(e) => {
-                    self.emit(PlayerEvent::Error { message: format!("{}: {e}", file_name(&entry.path)) });
-                    attempts += 1;
-                    // Three songs in a row that cannot be played stop it: skipping through a whole queue helps nobody.
-                    if !skip_on_error || attempts >= self.queue.len().min(3) || self.queue.advance().is_none() {
-                        self.halt();
-                        return false;
-                    }
-                    start_secs = 0.0;
+                let differs = self.config.exclusive && opened.info.source_rate != self.rate();
+                if differs {
+                    self.failed_next = Some(entry.id);
+                    return;
                 }
+                let Opened { source, info, now } = opened;
+                if let Some(now) = now {
+                    self.live_loads.write().insert(load_id, now);
+                }
+                self.loads.insert(load_id, entry.id);
+                let track = Track {
+                    id: load_id,
+                    source: Box::new(source),
+                    total_frames: info.total_frames,
+                    start_frame: info.start_frame,
+                    gain: 1.0,
+                    bits: info.bits_per_sample.and_then(|b| u8::try_from(b).ok()),
+                };
+                self.infos.insert(load_id, info);
+                self.next_load = Some((load_id, entry.id));
+                self.send(Command::SetNext(Some(track)));
+            }
+            Err(e) => {
+                self.emit(PlayerEvent::Error { message: format!("{}: {e}", file_name(&entry.path)) });
+                self.failed_next = Some(entry.id);
             }
         }
     }
 
     /// Stops playback; the queue keeps its place.
     fn halt(&mut self) {
+        self.cancel_opens();
         self.send(Command::Stop);
         self.current_load = None;
         self.next_load = None;
@@ -823,13 +1047,22 @@ impl Core {
     /// Makes sure the mixer's "next" slot holds whatever the queue says plays after the current
     /// entry, loading it if needed.
     fn refresh_next(&mut self) {
+        // While the current song is still opening, what follows it is not known to the mixer yet.
+        if self.opening.is_some() {
+            return;
+        }
         let desired = self.queue.peek_next().cloned();
         match (&desired, &self.next_load) {
-            (None, None) => return,
+            (None, None) => {
+                self.opening_next = None;
+                return;
+            }
             (Some(d), Some((_, loaded))) if d.id == *loaded => return,
             (Some(d), _) if self.failed_next == Some(d.id) => return,
+            (Some(d), _) if self.opening_next.is_some_and(|(_, e)| e == d.id) => return,
             _ => {}
         }
+        self.opening_next = None;
         match desired {
             None => {
                 self.send(Command::SetNext(None));
@@ -842,6 +1075,22 @@ impl Core {
                 self.send(Command::SetNext(None));
                 self.next_load = None;
             }
+            // A song over the network opens on a helper thread, so this one stays free for the controls.
+            Some(entry) if is_streamed(&entry.path) => match self.spawn_open(&entry, 0.0) {
+                Ok(ticket) => {
+                    // What was preloaded no longer follows the current song; leave it out until this one is ready.
+                    if self.next_load.take().is_some() {
+                        self.send(Command::SetNext(None));
+                    }
+                    self.opening_next = Some((ticket, entry.id));
+                }
+                Err(e) => {
+                    self.emit(PlayerEvent::Error { message: format!("{}: {e}", file_name(&entry.path)) });
+                    self.failed_next = Some(entry.id);
+                    self.send(Command::SetNext(None));
+                    self.next_load = None;
+                }
+            },
             Some(entry) => match self.load(&entry, 0.0) {
                 Ok(track) => {
                     // A song at another rate can't join gaplessly in exclusive mode: the device has to
@@ -873,6 +1122,10 @@ impl Core {
     fn publish(&mut self) {
         let current = self.current_load.and_then(|id| {
             let entry = self.queue.current()?;
+            // While another song is still opening, what plays belongs to the entry before it.
+            if self.loads.get(&id) != Some(&entry.id) {
+                return None;
+            }
             let info = self.infos.get(&id)?;
             let rate = self.rate() as f64;
             Some(CurrentTrack {
@@ -977,17 +1230,44 @@ impl Core {
                     self.start_current(0.0, 10, true, true, true);
                 }
             }
-            Msg::Pause => self.send(Command::Pause),
-            Msg::Resume => self.resume_now(),
+            Msg::Pause => {
+                if let Some(op) = self.opening.as_mut() {
+                    op.req.autoplay = false;
+                }
+                self.send(Command::Pause);
+            }
+            Msg::Resume => {
+                if let Some(op) = self.opening.as_mut() {
+                    // The new song starts playing as soon as it is open.
+                    op.req.autoplay = true;
+                    self.send(Command::Play);
+                } else {
+                    self.resume_now();
+                }
+            }
             Msg::TogglePause => {
-                if self.is_playing() {
+                if let Some(op) = self.opening.as_mut() {
+                    // The song is still opening: what the press means is whether it is to play when it arrives.
+                    op.req.autoplay = !op.req.autoplay;
+                    let play = op.req.autoplay;
+                    self.send(if play { Command::Play } else { Command::Pause });
+                } else if self.is_playing() {
                     self.send(Command::Pause);
                 } else {
                     self.resume_now();
                 }
             }
+            Msg::Opened(done) => self.on_opened(*done),
             Msg::Stop => self.halt(),
             Msg::Seek(secs) => {
+                if let Some(op) = self.opening.take() {
+                    // The song is still opening: open it again at the point asked for.
+                    let mut req = op.req;
+                    req.start_secs = secs.max(0.0);
+                    self.cancel_opens();
+                    self.begin_start(req);
+                    return;
+                }
                 // A live stream has no timeline to move along.
                 if self.current_load.is_none() || self.current_path().is_some_and(|p| crate::util::is_url(&p)) {
                     return;
@@ -999,10 +1279,7 @@ impl Core {
                 // Reopen at the target and cross over to it with a very short fade. Keeps the
                 // paused/playing state as it is.
                 let playing = self.is_playing();
-                self.start_current(secs, 10, false, false, false);
-                if playing {
-                    self.send(Command::Play);
-                }
+                self.start_current(secs, 10, playing, false, false);
             }
             Msg::SetShuffle(on) => {
                 self.queue.set_shuffle(on);
@@ -1039,10 +1316,7 @@ impl Core {
                 let playing = self.is_playing();
                 self.next_load = None;
                 self.failed_next = None;
-                self.start_current(pos, 10, false, false, false);
-                if playing {
-                    self.send(Command::Play);
-                }
+                self.start_current(pos, 10, playing, false, false);
             }
         }
     }
@@ -1084,6 +1358,10 @@ impl Core {
             Event::PlaybackEnded => {
                 self.current_load = None;
                 self.next_load = None;
+                if self.opening.is_some() {
+                    // The old song ran out while the chosen one was still opening; that one starts when it arrives.
+                    return;
+                }
                 // Normally the next track was preloaded and we never get here with one pending.
                 // If it failed to load, try to carry on from the queue.
                 if self.queue.peek_next().is_some() && self.queue.advance().is_some() {
@@ -1138,8 +1416,14 @@ impl Core {
         let was_playing = self.is_playing();
         let position = self.shared.position_frames() as f64 / self.rate() as f64;
         let had_current = self.current_load.is_some();
-        if self.reopen() && had_current {
-            self.start_current(position, 0, was_playing, false, false);
+        let pending = self.opening.as_ref().map(|o| o.req);
+        if self.reopen() {
+            if let Some(req) = pending {
+                // A song was still opening for the old output: open it again for the new one.
+                self.begin_start(req);
+            } else if had_current {
+                self.start_current(position, 0, was_playing, false, false);
+            }
         }
     }
 
@@ -1160,6 +1444,7 @@ impl Core {
         self.cmd = wiring.cmd;
         self.mixer_events = wiring.events;
         self.retired = wiring.retired;
+        self.cancel_opens();
         self.loads.clear();
         self.infos.clear();
         self.live_loads.write().clear();

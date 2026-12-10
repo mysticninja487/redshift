@@ -30,6 +30,11 @@ fn server(audio: Vec<u8>, content_type: &'static str) -> Server {
 
 /// The same, but the first `fail_first` requests are answered with 403 (an expired address).
 fn server_failing_first(audio: Vec<u8>, content_type: &'static str, fail_first: usize) -> Server {
+    server_slow(audio, content_type, fail_first, 0)
+}
+
+/// The same, and every answer waits `delay_ms` first (a slow connection or a slow song lookup).
+fn server_slow(audio: Vec<u8>, content_type: &'static str, fail_first: usize, delay_ms: u64) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let ranges = Arc::new(Mutex::new(Vec::new()));
@@ -49,6 +54,7 @@ fn server_failing_first(audio: Vec<u8>, content_type: &'static str, fail_first: 
                         Ok(n) => data.extend_from_slice(&buf[..n]),
                     }
                 }
+                std::thread::sleep(Duration::from_millis(delay_ms));
                 let n = h.fetch_add(1, Ordering::SeqCst);
                 if n < fail_first {
                     let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -285,6 +291,15 @@ fn youtube_server(audio: Vec<u8>, refuse: bool) -> Youtube {
                         }
                     }
                     pc.fetch_add(1, Ordering::SeqCst);
+                    let body = String::from_utf8_lossy(&data[head_end..]).to_string();
+                    // `badvision01` is refused for the visionOS client only; `badeverywh1` for every client.
+                    if (body.contains("badvision01") && body.contains("VISIONOS")) || body.contains("badeverywh1") {
+                        let json = "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in to confirm you're not a bot\"}}";
+                        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", json.len());
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(json.as_bytes());
+                        return;
+                    }
                     let json = format!(
                         "{{\"playabilityStatus\":{{\"status\":\"OK\"}},\"streamingData\":{{\"expiresInSeconds\":\"21540\",\"adaptiveFormats\":[{{\"itag\":251,\"mimeType\":\"audio/webm; codecs=\\\"opus\\\"\",\"bitrate\":130000,\"url\":\"{base}/videoplayback?itag=251\"}},{{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\",\"bitrate\":130000,\"url\":\"{base}/videoplayback?expire=4102444800&itag=140\",\"contentLength\":\"{}\",\"audioSampleRate\":\"44100\",\"approxDurationMs\":\"1000\"}}]}}}}",
                         audio.len()
@@ -393,8 +408,9 @@ fn when_the_audio_server_refuses_a_fresh_address_yt_dlp_fetches_the_song() {
     let mut again = youtube_rig(&s.base, dir.path(), true);
     again.player.set_queue(vec![redshift_core::util::ytmusic_song_path("bbbbbbbbbbb")], 0, true);
     again.wait("the song to play after a restart", |p| p.status() == Status::Playing && p.current_track().is_some_and(|t| t.path.to_string_lossy().contains("bbbbbbbbbbb")));
-    // (The own song lookup asks YouTube once per run: its failure is not remembered, only the audio server's refusal.)
-    assert!(s.hits.load(Ordering::SeqCst) <= seen + 1, "the refusal was remembered");
+    // (The own song lookup asks YouTube once per run, with each of its three clients when it is refused: its failure is not
+    // remembered, only the audio server's refusal.)
+    assert!(s.hits.load(Ordering::SeqCst) <= seen + 3, "the refusal was remembered");
 }
 
 #[cfg(unix)]
@@ -565,4 +581,67 @@ fn nothing_is_asked_for_while_youtube_music_is_off() {
     assert!(r.seen.iter().any(|e| matches!(e, PlayerEvent::Error { .. })));
     assert_eq!(s.hits.load(Ordering::SeqCst), 0, "no connection was made");
     assert!(!dir.path().join("runs.txt").exists(), "yt-dlp was not run");
+}
+
+#[test]
+fn the_controls_stay_live_while_a_song_from_the_server_is_still_opening() {
+    // Every answer takes a second and a half, so opening the song takes several seconds.
+    let s = server_slow(std::fs::read(fixture("chirp_44k_stereo.flac")).unwrap(), "audio/flac", 0, 1500);
+    let mut r = rig(&s.base, true);
+    let local = fixture("chirp_44k_stereo.flac");
+    r.player.set_queue(vec![server_song_path("s1"), local.clone(), fixture("tagged.flac")], 0, true);
+    // Any request that changes the queue publishes it: if the control thread were stuck opening the song, this would take seconds.
+    let asked = Instant::now();
+    r.player.set_shuffle(false);
+    r.wait("the queue to be published while the song opens", |p| p.queue().entries.len() == 3);
+    assert!(asked.elapsed() < Duration::from_millis(1200), "the control thread was stuck in the open: {:?}", asked.elapsed());
+    assert!(r.player.current_track().is_none(), "the song is not open yet");
+    // Pressing pause while it opens means: do not start playing when it arrives.
+    r.player.pause();
+    r.wait("the song to be open", |p| p.current_track().is_some());
+    r.wait("paused", |p| p.status() == Status::Paused);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(r.player.status(), Status::Paused, "it stayed paused");
+    r.player.resume();
+    r.wait("playing after resume", |p| p.status() == Status::Playing);
+}
+
+#[test]
+fn choosing_another_song_while_one_opens_drops_the_first() {
+    let s = server_slow(std::fs::read(fixture("chirp_44k_stereo.flac")).unwrap(), "audio/flac", 0, 800);
+    let mut r = rig(&s.base, true);
+    r.player.set_queue(vec![server_song_path("a"), server_song_path("b")], 0, true);
+    r.player.next();
+    r.wait("the second song", |p| p.current_track().is_some_and(|t| t.path == server_song_path("b")));
+    assert!(r.player.current_track().is_some_and(|t| t.path == server_song_path("b")));
+    r.wait("playing", |p| p.status() == Status::Playing);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_song_one_client_refuses_is_looked_up_with_the_next_client_not_with_yt_dlp() {
+    let dir = tempfile::tempdir().unwrap();
+    let y = youtube_server(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), false);
+    let mut r = youtube_rig(&y.base, dir.path(), true);
+    // The very first song of the run is the one the first client refuses: that must not decide against the own lookup.
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("badvision01")], 0, true);
+    r.wait("the song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
+    assert!(!dir.path().join("runs.txt").exists(), "yt-dlp was not needed");
+    assert!(y.player_calls.load(Ordering::SeqCst) >= 2, "the second client was asked");
+}
+
+#[cfg(unix)]
+#[test]
+fn one_song_nobody_will_play_does_not_switch_the_own_lookup_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let y = youtube_server(std::fs::read(fixture("chirp_44k_stereo.m4a")).unwrap(), false);
+    let mut r = youtube_rig(&y.base, dir.path(), true);
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("badeverywh1")], 0, true);
+    r.wait("yt-dlp to play the refused song", |p| p.status() == Status::Playing && p.current_track().is_some());
+    let runs_after_bad = std::fs::read_to_string(dir.path().join("runs.txt")).map(|t| t.lines().count()).unwrap_or(0);
+    assert!(runs_after_bad >= 1, "yt-dlp took the one refused song");
+    r.player.set_queue(vec![redshift_core::util::ytmusic_song_path("aaaaaaaaaaa")], 0, true);
+    r.wait("the good song", |p| p.status() == Status::Playing && p.current_track().is_some_and(|t| t.path.to_string_lossy().contains("aaaaaaaaaaa")));
+    let runs_after_good = std::fs::read_to_string(dir.path().join("runs.txt")).map(|t| t.lines().count()).unwrap_or(0);
+    assert_eq!(runs_after_good, runs_after_bad, "the good song started from the own lookup, not yt-dlp: {}\n{}", std::fs::read_to_string(dir.path().join("runs.txt")).unwrap_or_default(), r.net.log().iter().map(|l| format!("{} {:?} {:?}", l.purpose, l.status, l.error)).collect::<Vec<_>>().join("\n"));
 }

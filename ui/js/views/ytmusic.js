@@ -15,7 +15,7 @@ import { icon } from '../ui/icons.js';
 import { showMenu } from '../ui/menu.js';
 import { trackMenuItems } from '../ui/trackmenu.js';
 import { confirmDialog, promptText } from '../ui/dialog.js';
-import { syncNow, ytAccount } from '../ytaccount.js';
+import { syncNow, syncQuietly, ytAccount } from '../ytaccount.js';
 
 const TABS = [['home', 'Home'], ['explore', 'Explore']];
 const FILTERS = [['', 'All'], ['songs', 'Songs'], ['videos', 'Videos'], ['albums', 'Albums'], ['artists', 'Artists'], ['playlists', 'Playlists']];
@@ -87,6 +87,8 @@ export function mountYtmusic(root) {
   async function load(force = false) {
     if (!ready()) { render(); return; }
     const c = current(), key = keyOf(c), mine = ++token;
+    // Opening the Library is a good moment to look at the account's likes (quietly, if the last look was a while ago).
+    if (c.kind === 'tab' && tab === 'library') syncQuietly();
     const hit = cache.get(key);
     if (!force && hit) {
       takeChips(c, hit.page);

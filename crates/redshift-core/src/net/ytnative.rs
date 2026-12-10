@@ -75,8 +75,17 @@ pub(super) fn native_client(name: &str) -> Option<NativeClient> {
     Some(NativeClient { name, id, version, ua, client })
 }
 
+/// The player call could not even reach YouTube (no network): that says nothing about a song.
+fn no_network(e: &Error) -> bool {
+    matches!(e, Error::Network(m) if m.starts_with("could not reach"))
+}
+
 /// How many of the first bytes are read to see that the audio server really answers.
 const CHECK_BYTES: u64 = 1024;
+
+/// The clients tried for one song, in this order: each gives an AAC address with no token and no JavaScript step, and each
+/// refuses different songs (one asks to sign in where another plays it).
+const CHAIN: [&str; 3] = ["visionos", "android_vr", "ios_producer"];
 
 impl Net {
     fn ytm_player_url(&self) -> String {
@@ -158,7 +167,7 @@ impl Net {
     pub(super) fn ytm_native_resolve(&self, id: &str, c: &NativeClient, fresh: bool) -> Result<Resolved> {
         let have_visitor = self.ytm.visitor.read().is_some() && !fresh && !self.ytm_signed_in();
         match self.ytm_native_resolve_with(id, c, have_visitor) {
-            Err(e) if have_visitor && !e.to_string().starts_with("could not reach") => self.ytm_native_resolve_with(id, c, false).or(Err(e)),
+            Err(e) if have_visitor && !no_network(&e) => self.ytm_native_resolve_with(id, c, false).or(Err(e)),
             other => other,
         }
     }
@@ -171,7 +180,6 @@ impl Net {
                 return Ok(r.clone());
             }
         }
-        let c = native_client("visionos").ok_or_else(|| Error::Network("no client".into()))?;
         // One look-up per song at a time: whoever comes second takes the first one's answer.
         let lock = {
             let mut map = self.ytm.downloads.lock();
@@ -186,9 +194,30 @@ impl Net {
                 return Ok(r.clone());
             }
         }
-        let r = self.ytm_native_resolve(id, &c, fresh)?;
+        let r = self.ytm_native_resolve_chain(id, fresh)?;
         self.ytm.resolved.lock().insert(id.to_string(), r.clone());
         Ok(r)
+    }
+
+    /// Asks with each client of the chain until one plays the song. A song one client refuses ("sign in to confirm you're
+    /// not a bot") is often fine for another; the error returned is the first one's, which is the most telling.
+    fn ytm_native_resolve_chain(&self, id: &str, fresh: bool) -> Result<Resolved> {
+        let mut first: Option<Error> = None;
+        for name in CHAIN {
+            let Some(c) = native_client(name) else { continue };
+            match self.ytm_native_resolve(id, &c, fresh) {
+                Ok(r) => return Ok(r),
+                Err(e) => {
+                    // No network is no answer about the song: stop here.
+                    if no_network(&e) {
+                        return Err(e);
+                    }
+                    self.record_ytm_public(&format!("YouTube Music: {name} cannot play this song ({e})"), "https://www.youtube.com/", None, Some(e.to_string()));
+                    first.get_or_insert(e);
+                }
+            }
+        }
+        Err(first.unwrap_or_else(|| Error::Network("no client".into())))
     }
 
     /// Streams the song from the audio server with an address from the player call. `None` when that
@@ -299,7 +328,6 @@ impl Net {
     /// Tries the player call and the audio server once, with each way of asking, and remembers what works.
     fn ytm_native_check(&self, id: &str) -> Result<()> {
         let st = &self.ytm;
-        let c = native_client("visionos").ok_or_else(|| Error::Network("no client".into()))?;
         let mut statuses = Vec::new();
         let mut last_found = Value::Null;
         // Two rounds: with the visitor id, then (if the audio server refused every way) without it.
@@ -307,20 +335,29 @@ impl Net {
             let r = match self.ytm_native_resolved(id, round == 1) {
                 Ok(r) => r,
                 Err(e) => {
-                    // The player call itself said no (unavailable, sign-in needed): not usable this run. No network is not an answer.
-                    if !e.to_string().starts_with("could not reach") {
+                    // "YouTube says ..." and "no audio Redshift can play" are about this one song (unavailable, sign-in needed): that
+                    // says nothing about the audio server, so only yt-dlp does this one and the lookup stays on. Three in a row, though,
+                    // switch it off for a while: then it is not the song. An answer that is no song's details at all (a refusal of
+                    // the call itself) switches it off at once; no network decides nothing.
+                    let text = e.to_string();
+                    let this_song = matches!(&e, Error::Network(m) if m.starts_with("YouTube says") || m.starts_with("this song has no audio"));
+                    let nothing = no_network(&e);
+                    if (!this_song && !nothing) || (this_song && st.native_strikes.fetch_add(1, Ordering::Relaxed) + 1 >= 3) {
                         self.ytm_native_off();
+                        self.record_ytm_public("YouTube Music: the own song lookup does not work right now; yt-dlp is used for a while", "https://www.youtube.com/", None, Some(text));
                     }
-                    self.record_ytm_public(&format!("YouTube Music: own song lookup does not work ({e}); yt-dlp is used"), "https://www.youtube.com/", None, Some(e.to_string()));
+                    self.record_ytm_public(&format!("YouTube Music: own song lookup could not find this song ({e}); yt-dlp does this one"), "https://www.youtube.com/", None, Some(e.to_string()));
                     return Err(e);
                 }
             };
             last_found = r.summary.clone();
             // An ordinary Range header first: its answer (206) says how large the song is. The range in the
             // address is the second choice (its answer is a plain 200 with no size).
+            // The client that found the address is the one whose user agent goes with it.
+            let ua = r.summary["native"].as_str().and_then(native_client).map_or("", |c| c.ua);
             for (query, client_ua) in [(false, false), (false, true), (true, false), (true, true)] {
                 let mut tryout = r.clone();
-                tryout.headers = vec![("User-Agent".into(), if client_ua { c.ua } else { BROWSER_UA }.into()), ("Accept-Language".into(), "en-US,en;q=0.5".into())];
+                tryout.headers = vec![("User-Agent".into(), if client_ua { ua } else { BROWSER_UA }.into()), ("Accept-Language".into(), "en-US,en;q=0.5".into())];
                 match self.ytm_open_audio(&tryout, Some((0, CHECK_BYTES - 1)), false, query) {
                     Ok(mut b) if matches!(b.status, 200 | 206) => {
                         let mut buf = Vec::new();
@@ -331,6 +368,7 @@ impl Net {
                             // The address that just worked is kept: the song's real start does not look it up again.
                             st.resolved.lock().insert(id.to_string(), tryout);
                             st.native.store(1, Ordering::Release);
+                            st.native_strikes.store(0, Ordering::Relaxed);
                             self.record_ytm_public(if round == 1 { "YouTube Music: own song lookup works without the visitor id (songs start without yt-dlp)" } else { "YouTube Music: own song lookup works (songs start without yt-dlp)" }, "https://www.youtube.com/", Some(b.status), None);
                             return Ok(());
                         }

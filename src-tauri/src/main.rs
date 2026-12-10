@@ -1480,6 +1480,18 @@ fn main() {
                     let _ = window.hide();
                     sync_main_sleep(app);
                 }
+                WindowEvent::Focused(true) => {
+                    sync_main_sleep(app);
+                    // Back from the website, maybe: look at the account's likes if the last look was a while ago.
+                    let (core, handle) = (state.0.clone(), app.clone());
+                    if core.ytmusic_sync_due_after(45) {
+                        let _ = std::thread::Builder::new().name("ytm-sync-focus".into()).spawn(move || {
+                            if let Ok(r) = core.ytmusic_sync() {
+                                announce_sync(&handle, &r);
+                            }
+                        });
+                    }
+                }
                 WindowEvent::Resized(_) | WindowEvent::Focused(_) => sync_main_sleep(app),
                 _ => {}
             }
@@ -1565,7 +1577,7 @@ fn main() {
             })?;
 
             // YouTube Music account: likes made on the account since the last look are hearted here (and likes
-            // taken back are unhearted). A look every minute decides whether the quarter hour is up, so a sign-in
+            // taken back are unhearted). A look every minute decides whether the five minutes are up, so a sign-in
             // or the switch being turned on is noticed within a minute. Quiet unless something changed.
             let ytm_core = core.clone();
             let ytm_handle = app.handle().clone();
