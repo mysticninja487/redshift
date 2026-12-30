@@ -407,6 +407,66 @@ fn next_previous_and_the_end_of_the_queue() {
 }
 
 #[test]
+fn previous_right_after_a_song_ended_by_itself_goes_back_a_song() {
+    let mut r = rig(4.0);
+    r.player.set_queue(paths(&["chirp_44k_stereo.flac", "chirp_48k_stereo.opus", "chirp_44k_stereo.mp3"]), 0, true);
+    r.wait_event("start", |e| matches!(e, PlayerEvent::TrackChanged { entry_id: Some(_) }));
+    let ids = r.entry_ids();
+    r.wait_event("the second song after the first one ends", |e| *e == PlayerEvent::TrackChanged { entry_id: Some(ids[1]) });
+    // Just joined: the position shown is the new song's, a moment in.
+    assert!(r.player.position_secs() < 1.5, "position {} should be the second song's", r.player.position_secs());
+    r.player.previous();
+    r.wait_event("back to the first song", |e| *e == PlayerEvent::TrackChanged { entry_id: Some(ids[0]) });
+    assert_eq!(r.player.queue().current_entry, Some(ids[0]));
+}
+
+/// A silent stereo 16-bit WAV of `secs` seconds at 44.1 kHz, long enough for "later in the song" cases.
+fn long_wav(dir: &std::path::Path, name: &str, secs: u32) -> std::path::PathBuf {
+    let frames = 44_100 * secs;
+    let data_len = frames * 4;
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data_len).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&44_100u32.to_le_bytes());
+    b.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
+    b.extend_from_slice(&4u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..frames {
+        let v = ((i as f32 * 0.05).sin() * 3000.0) as i16;
+        b.extend_from_slice(&v.to_le_bytes());
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, b).unwrap();
+    path
+}
+
+#[test]
+fn previous_late_in_a_song_restarts_it_and_a_second_press_goes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (long_wav(dir.path(), "a.wav", 12), long_wav(dir.path(), "b.wav", 12));
+    let mut r = rig(1.0);
+    r.player.set_queue(vec![a, b], 1, true);
+    r.wait_event("start", |e| matches!(e, PlayerEvent::TrackChanged { entry_id: Some(_) }));
+    let ids = r.entry_ids();
+    r.wait_position("4 s in", |p| p > 4.0);
+    r.player.previous();
+    // Late in the song: it starts over, on the same entry.
+    r.wait_position("the restart", |p| p < 1.0);
+    assert_eq!(r.player.queue().current_entry, Some(ids[1]), "still the same song");
+    // Pressed again straight away: now it goes back a song.
+    r.player.previous();
+    r.wait_event("the previous song", |e| *e == PlayerEvent::TrackChanged { entry_id: Some(ids[0]) });
+    assert_eq!(r.player.queue().current_entry, Some(ids[0]));
+}
+
+#[test]
 fn the_queue_view_lists_tracks_in_the_order_they_will_play() {
     let mut r = rig(6.0);
     r.player.set_queue(paths(&["chirp_44k_stereo.flac", "chirp_48k_stereo.opus", "chirp_44k_stereo.mp3"]), 0, true);

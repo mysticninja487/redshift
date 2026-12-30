@@ -3397,7 +3397,7 @@ dependencies = [
 
 [[package]]
 name = "redshift"
-version = "0.7.26"
+version = "0.7.28"
 dependencies = [
  "redshift-core",
  "serde",
@@ -3415,7 +3415,7 @@ dependencies = [
 
 [[package]]
 name = "redshift-core"
-version = "0.7.26"
+version = "0.7.28"
 dependencies = [
  "audiopus",
  "cpal",

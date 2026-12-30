@@ -225,6 +225,8 @@ const S = {
   eq: { enabled: true, preamp_db: 0, gains_db: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
   scrobble: { listenbrainz: { connected: false, enabled: false, user: '', pending: 0, error: null, key: '' }, lastfm: { connected: false, enabled: false, user: '', pending: 0, error: null, key: '' }, last_sent: 0 },
 };
+S.offline = { kept: ['subsonic://s1', 'archive://demo-live/set1.flac'], bytes: 48234567, cap_mb: 2048, queued: [], active: null, errors: [] };
+const offlineView = () => JSON.parse(JSON.stringify(S.offline));
 const scrobbleView = () => JSON.parse(JSON.stringify(S.scrobble));
 const EQ_FREQS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 const CUSTOM_PRESETS = [];
@@ -478,7 +480,7 @@ const cmds = {
   sleep_status: () => sleepStatus(),
   listening_totals: ({ ranges }) => ranges.map(([a, b]) => { const rows = heardIn(a, b); return { secs: rows.reduce((n, x) => n + x.secs, 0), plays: rows.reduce((n, x) => n + x.plays, 0) }; }),
   listening_report: ({ from, to, tzOffsetMin }) => listeningReport(from, to, tzOffsetMin),
-  app_info: () => ({ version: '0.7.26', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
+  app_info: () => ({ version: '0.7.28', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
   open_data_folder: () => null,
   song_info: ({ path }) => {
     const t = tracks.find((x) => x.path === path); if (!t) throw new Error('That file isn\u2019t there any more');
@@ -567,7 +569,7 @@ const cmds = {
     if (!S.online.enabled) throw 'online features are turned off';
     NET_LOG.unshift({ time: Math.floor(Date.now() / 1000), purpose: 'Update check', host: 'api.github.com', url: 'https://api.github.com/repos/mysticninja487/redshift/releases/latest', status: 200, bytes: 1180, cached: false, error: null });
     await new Promise((r) => setTimeout(r, 300));
-    return globalThis.__mockUpdate ?? { current: '0.7.26', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
+    return globalThis.__mockUpdate ?? { current: '0.7.28', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
   },
   download_update: async ({ asset }) => { for (let i = 1; i <= 10; i++) { emit('update-progress', { done: asset.size * i / 10, total: asset.size }); await new Promise((r) => setTimeout(r, 120)); } return '/mock/updates/' + asset.name; },
   install_update: () => { globalThis.__mockInstalled = true; },
@@ -663,6 +665,11 @@ const cmds = {
   scrobble_connect_lastfm: ({ key, secret, user, password }) => { if (!key || !secret || !user || !password) throw new Error('Last.fm needs an API key, its shared secret, your user name and your password'); S.scrobble.lastfm = { connected: true, enabled: true, user, pending: 2, error: 'Last.fm answered 503', key }; return scrobbleView(); },
   scrobble_set_enabled: ({ service, on }) => { if (S.scrobble[service]?.connected) S.scrobble[service].enabled = on; return scrobbleView(); },
   scrobble_disconnect: ({ service }) => { const keep = S.scrobble[service]?.key ?? ''; S.scrobble[service] = { connected: false, enabled: false, user: '', pending: 0, error: null, key: keep }; return scrobbleView(); },
+  offline_status: () => offlineView(),
+  offline_keep: ({ paths }) => { if (!S.online.enabled) throw new Error('online features are off'); const add = paths.filter((p) => /^(subsonic|archive|ytmusic):\/\//.test(p) && !S.offline.kept.includes(p) && !S.offline.queued.includes(p)); S.offline.queued.push(...add); setTimeout(function step() { const p = S.offline.queued.shift(); if (!p) { S.offline.active = null; return; } S.offline.active = p; setTimeout(() => { S.offline.kept.push(p); S.offline.bytes += 6_000_000; S.offline.active = null; step(); }, 1200); }, 600); return add.length; },
+  offline_remove: ({ paths }) => { const n = S.offline.kept.filter((p) => paths.includes(p)).length; S.offline.kept = S.offline.kept.filter((p) => !paths.includes(p)); S.offline.bytes = Math.max(0, S.offline.bytes - n * 6_000_000); return n; },
+  offline_clear: () => { const n = S.offline.kept.length; S.offline.kept = []; S.offline.bytes = 0; return n; },
+  offline_set_cap: ({ capMb }) => { S.offline.cap_mb = capMb; return offlineView(); },
   scrobble_send_now: () => { for (const k of ['listenbrainz', 'lastfm']) { S.scrobble[k].pending = 0; S.scrobble[k].error = null; } S.scrobble.last_sent = Math.floor(Date.now() / 1000); return scrobbleView(); },
   ytm_sync: () => { ytAcct(); const first = !S.ytSync; S.ytSync = Math.floor(Date.now() / 1000); return { liked: 24, added: first ? 3 : 0, removed: 0, first, complete: true, at: S.ytSync }; },
   ytmusic_page_cached: ({ id, params }) => (globalThis.__mockKept && S.ytAcct ? { page: cmds.ytmusic_page({ id, params }), age_secs: 7200 } : null),

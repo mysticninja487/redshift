@@ -5,7 +5,7 @@ import { api, bumpCover, COVER, coverUrl, hooks, listen } from './api.js';
 import { asleep as hostAsleep } from './host.js';
 import { emit } from './bus.js';
 import { getPrefs, setPref } from './prefs.js';
-import { isStreamPath, state } from './state.js';
+import { isStreamPath, position, state } from './state.js';
 import { updateArt } from './theme.js';
 import { plural, toast } from './util.js';
 
