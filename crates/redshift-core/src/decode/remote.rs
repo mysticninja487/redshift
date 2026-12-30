@@ -27,6 +27,13 @@ pub fn open(net: Arc<Net>, id: &str) -> Result<Box<dyn Decoder>> {
 }
 
 pub fn open_origin(net: Arc<Net>, origin: Origin) -> Result<Box<dyn Decoder>> {
+    // A copy kept for offline listening is played from the file: no network, instant start, any seek.
+    // A copy that cannot be read (damaged, cut short) is ignored and the song is streamed as usual.
+    if let Some(file) = net.offline_file(&origin) {
+        if let Ok(decoder) = super::open(&file) {
+            return Ok(decoder);
+        }
+    }
     let mut reader = RangedReader::open_origin(net.clone(), origin.clone())?;
     let head = reader.head(256);
     if head.starts_with(b"OggS") && head.windows(8).any(|w| w == b"OpusHead") {

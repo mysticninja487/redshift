@@ -6,6 +6,7 @@ import { isServerPath, state } from '../state.js';
 import { emit } from '../bus.js';
 import { toast } from '../util.js';
 import { confirmDialog, promptText } from './dialog.js';
+import { offlineMenuItem } from '../offline.js';
 
 /** Menu items acting on `paths`. `extra` items are added at the top. */
 export async function trackMenuItems(paths, extra = []) {
@@ -28,6 +29,7 @@ export async function trackMenuItems(paths, extra = []) {
   const hasOwnRemove = extra.some((x) => x.label === 'Remove from playlist');
   // Songs on the person's server have no file here to edit tags in or save lyrics beside.
   const local = !paths.some(isServerPath);
+  const offlineItem = await offlineMenuItem(paths);
   return [
     ...extra,
     { label: 'Play now', onClick: () => playPaths(paths, 0) },
@@ -40,6 +42,7 @@ export async function trackMenuItems(paths, extra = []) {
       { label: paths.length > 1 ? `Find lyrics online (${paths.length} songs)…` : 'Find lyrics online…', disabled: !paths.length, onClick: async () => { const { findLyricsFor } = await import('./lyricsbatch.js'); findLyricsFor(paths); } },
     ] : []),
     { label: paths.every((p) => state.favs.has(p)) ? 'Remove from favourites' : 'Add to favourites', onClick: () => toggleFavourite(paths) },
+    ...(offlineItem ? [offlineItem] : []),
     {
       label: 'Add to playlist',
       submenu: [

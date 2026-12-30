@@ -645,3 +645,23 @@ fn one_song_nobody_will_play_does_not_switch_the_own_lookup_off() {
     let runs_after_good = std::fs::read_to_string(dir.path().join("runs.txt")).map(|t| t.lines().count()).unwrap_or(0);
     assert_eq!(runs_after_good, runs_after_bad, "the good song started from the own lookup, not yt-dlp: {}\n{}", std::fs::read_to_string(dir.path().join("runs.txt")).unwrap_or_default(), r.net.log().iter().map(|l| format!("{} {:?} {:?}", l.purpose, l.status, l.error)).collect::<Vec<_>>().join("\n"));
 }
+
+#[test]
+fn a_kept_copy_plays_and_seeks_with_online_features_off_and_no_connection() {
+    let audio = std::fs::read(fixture("chirp_44k_stereo.flac")).unwrap();
+    let s = server(audio.clone(), "audio/flac");
+    let mut r = rig(&s.base, false);
+    let kept = tempfile::tempdir().unwrap();
+    std::fs::write(kept.path().join("s_s1.flac"), &audio).unwrap();
+    r.net.set_offline_dir(Some(kept.path().to_path_buf()));
+    r.player.set_queue(vec![server_song_path("s1")], 0, true);
+    r.wait("the kept song to play", |p| p.status() == Status::Playing && p.current_track().is_some());
+    let cur = r.player.current_track().unwrap();
+    assert_eq!((cur.codec, cur.source_rate), ("flac", 44_100));
+    assert!(cur.duration_secs.is_some_and(|d| d > 0.5));
+    r.player.pause();
+    r.wait("pause", |p| p.status() == Status::Paused);
+    r.player.seek(0.5);
+    r.wait("the seek", |p| (p.position_secs() - 0.5).abs() < 0.1);
+    assert_eq!(s.hits.load(Ordering::SeqCst), 0, "the server was never asked");
+}

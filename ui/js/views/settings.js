@@ -27,6 +27,7 @@ import { confirmDialog } from '../ui/dialog.js';
 import { aboutBlock, openHelp } from '../ui/help.js';
 import { LANGUAGES } from '../i18n.js';
 import { scrobbleGroup } from '../scrobbling.js';
+import { offlineGroup } from '../offlinegroup.js';
 import { outputLine, pathVerdict } from '../output.js';
 import { MAX_PITCH, MAX_SPEED, MIN_SPEED, formatPitch, formatSpeed, getRate, isNormal, resetRate, setRate } from '../rate.js';
 
@@ -601,7 +602,7 @@ export function mountSettings(root) {
         if (v && !await askToEnableYoutube()) { render(); return; }
         if (!v) await setOnline({ ytmusic: false });
         render();
-      } }), { hint: 'Browse YouTube Music and play its songs as a stream, nothing is saved. It sends music.youtube.com what you search and open, www.youtube.com a request to find a song’s audio address, and googlevideo.com a request for the audio, plus your IP address and the name and version of this app, as with any website. Nothing of your account is used unless you sign in below. It goes against YouTube’s terms of service, the audio is lossy (about 128 kbit/s AAC) and it can stop working when YouTube changes something.' }),
+      } }), { hint: 'Browse YouTube Music and play its songs as a stream, nothing is saved unless you choose Keep offline on a song. It sends music.youtube.com what you search and open, www.youtube.com a request to find a song’s audio address, and googlevideo.com a request for the audio, plus your IP address and the name and version of this app, as with any website. Nothing of your account is used unless you sign in below. It goes against YouTube’s terms of service, the audio is lossy (about 128 kbit/s AAC) and it can stop working when YouTube changes something.' }),
       o.ytmusic ? [
         h('p', { class: 'hint' }, 'Playing needs two helper programs that Redshift downloads for you: yt-dlp (finds a song’s audio address) and Deno (lets it solve YouTube’s checks). They come from their GitHub release pages (github.com), are checked against the checksums published there, are kept in this app’s data folder and are never run on anything but YouTube Music requests.'),
         h('div', { class: 'set-row set-actions' }, ytInstallBtn, ytTestBtn, ytProbeBtn, ytDiagBtn, ytClearBtn),
@@ -628,6 +629,7 @@ export function mountSettings(root) {
           h('div', { class: 'set-row set-actions' }, button('Visit the Live Music Archive', () => act(api.openProjectPage('https://archive.org/details/etree'))))),
         youtubeGroup,
         scrobbleGroup({ row, group, online: () => !!o.enabled }),
+        offlineGroup({ row, group }),
         group('Lyrics',
           flag('lyrics', 'Look up lyrics online', 'Finds lyrics at BetterLyrics (api.betterlyrics.org) and LRCLIB (lrclib.net), two free community services. They are sent the song\u2019s title, artist, album and length in seconds, plus your IP address and the name and version of this app, as with any website.'),
           row('Lyrics service', segmented({ label: 'Lyrics service', options: [{ value: 'auto', label: 'Automatic' }, { value: 'better_lyrics', label: 'BetterLyrics' }, { value: 'lrclib', label: 'LRCLIB' }], value: o.lyrics_provider, onChange: (v) => setOnline({ lyrics_provider: v }) }),

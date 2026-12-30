@@ -1101,6 +1101,27 @@ async fn scrobble_connect_lastfm(state: State<'_, AppState>, key: String, secret
     tauri::async_runtime::spawn_blocking(move || core.scrobble_connect_lastfm(&key, &secret, &user, &password)).await.map_err(err)?.map_err(err)
 }
 #[tauri::command(async)]
+fn offline_status(state: State<AppState>) -> redshift_core::app::OfflineStatus {
+    state.0.offline_status()
+}
+#[tauri::command(async)]
+fn offline_keep(state: State<AppState>, paths: Vec<String>) -> CmdResult<usize> {
+    state.0.offline_keep(paths).map_err(err)
+}
+#[tauri::command(async)]
+fn offline_remove(state: State<AppState>, paths: Vec<String>) -> usize {
+    state.0.offline_remove(paths)
+}
+#[tauri::command(async)]
+fn offline_clear(state: State<AppState>) -> usize {
+    state.0.offline_clear()
+}
+#[tauri::command(async)]
+fn offline_set_cap(state: State<AppState>, cap_mb: u64) -> redshift_core::app::OfflineStatus {
+    state.0.offline_set_cap(cap_mb);
+    state.0.offline_status()
+}
+#[tauri::command(async)]
 fn scrobble_set_enabled(state: State<AppState>, service: String, on: bool) -> redshift_core::app::ScrobbleStatus {
     state.0.scrobble_set_enabled(&service, on)
 }
@@ -1633,6 +1654,13 @@ fn main() {
                 scrobble_core.scrobble_work();
             })?;
 
+            // Songs kept for offline listening are fetched one at a time on a thread of their own (a song can take a while).
+            let offline_core = core.clone();
+            std::thread::Builder::new().name("offline".into()).spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(2));
+                offline_core.offline_work();
+            })?;
+
             let tray = core.settings().tray;
             app.manage(AppState(core.clone()));
             sync_tray(app.handle(), tray)?;
@@ -1645,7 +1673,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, ytm_sign_in_open, ytm_sign_in_cancel, ytm_account_status, ytm_account, ytm_sign_in_cookies, ytm_sign_out, ytm_save, ytm_sync, scrobble_status, scrobble_connect_listenbrainz, scrobble_connect_lastfm, scrobble_set_enabled, scrobble_disconnect, scrobble_send_now, ytmusic_page_cached, ytm_create_playlist, ytm_delete_playlist, ytm_rename_playlist, ytm_playlist_add, ytm_playlist_remove, ytm_follow, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
+            set_queue, set_queue_options, set_notify_on_track, set_online, radio_search, radio_favourites, radio_recent, radio_set_favourite, radio_station_from_url, radio_play, server_settings, set_server_settings, server_test, server_albums, server_artists, server_artist, server_album, server_playlists, server_playlist, server_search, archive_search, archive_cached, archive_item, archive_play, ytmusic_search, ytmusic_page, ytmusic_more, ytmusic_watch, ytmusic_page_songs, ytmusic_play, ytmusic_hint, ytmusic_tools, ytmusic_install, ytmusic_install_state, ytmusic_test, ytmusic_probe, ytmusic_save_diagnostic, ytmusic_clear_cache, ytm_sign_in_open, ytm_sign_in_cancel, ytm_account_status, ytm_account, ytm_sign_in_cookies, ytm_sign_out, ytm_save, ytm_sync, scrobble_status, scrobble_connect_listenbrainz, scrobble_connect_lastfm, scrobble_set_enabled, scrobble_disconnect, scrobble_send_now, offline_status, offline_keep, offline_remove, offline_clear, offline_set_cap, ytmusic_page_cached, ytm_create_playlist, ytm_delete_playlist, ytm_rename_playlist, ytm_playlist_add, ytm_playlist_remove, ytm_follow, set_presence, presence_status, presence_preview, online_lyrics, check_updates, download_update, install_update, net_report, clear_net_data, open_project_page, launch_on_startup, set_launch_on_startup, set_restore_session, set_watch_folders, set_sleep_timer, cancel_sleep_timer, sleep_status, play_entry, pause, resume, toggle_pause, stop, next, previous, seek,
             queue_append, queue_play_next, queue_remove, queue_move, queue_clear, player_state, queue_view,
             get_settings, set_volume, set_muted, set_shuffle, set_repeat, set_crossfade_secs, set_rate, set_replaygain, set_exclusive, set_bit_perfect,
             output_devices, set_output_device,

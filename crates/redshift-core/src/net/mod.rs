@@ -247,6 +247,8 @@ pub struct Net {
     /// The same rules with time for a large file.
     download_agent: ureq::Agent,
     cache_dir: PathBuf,
+    /// Where songs kept for offline listening are (set by the app; none in most tests).
+    offline_dir: parking_lot::RwLock<Option<PathBuf>>,
     log: Mutex<VecDeque<RequestRecord>>,
 }
 
@@ -331,6 +333,7 @@ impl Net {
             allow_local: AtomicBool::new(false),
             loopback_ok: AtomicBool::new(false),
             cache_dir: cache_dir.into(),
+            offline_dir: parking_lot::RwLock::new(None),
             log: Mutex::new(VecDeque::new()),
         };
         net.prune_cache();
@@ -340,6 +343,25 @@ impl Net {
     /// Where cached replies (and downloaded songs that cannot be streamed) are kept.
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
+    }
+
+    /// Tells the network layer where songs kept for offline listening live.
+    pub fn set_offline_dir(&self, dir: Option<PathBuf>) {
+        *self.offline_dir.write() = dir;
+    }
+
+    pub fn offline_dir(&self) -> Option<PathBuf> {
+        self.offline_dir.read().clone()
+    }
+
+    /// The kept copy of a song, if there is one (a finished file; half files end in `.part`).
+    pub fn offline_file(&self, origin: &ranged::Origin) -> Option<PathBuf> {
+        let dir = self.offline_dir()?;
+        let prefix = format!("{}.", origin.cache_name());
+        fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            name.starts_with(&prefix) && !name.ends_with(".part")
+        })
     }
 
     pub fn set_enabled(&self, on: bool) {
