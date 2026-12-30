@@ -3,7 +3,7 @@
 import { api, COVER, coverUrl, pickFile, pickFolder, pickSave } from '../api.js';
 import { on, emit } from '../bus.js';
 import { act, playPaths, queueAdd, refreshStats, rescanLibrary, setView, shufflePlay, toggleFavourite } from '../controller.js';
-import { activeRules, applyFilter, detailLine, formatsIn, playlistsNeeded, RESULT_SORTS, sortResults } from '../filters.js';
+import { activeRules, applyFilter, detailLine, formatsIn, genreList, hasGenre, newRule, playlistsNeeded, RESULT_SORTS, sortResults } from '../filters.js';
 import { baseName, crumbs, folderContents, norm, tracksUnder } from '../folders.js';
 import { getPrefs, setPref } from '../prefs.js';
 import { state } from '../state.js';
@@ -18,7 +18,7 @@ import { trackMenuItems } from '../ui/trackmenu.js';
 import { virtualList } from '../ui/vlist.js';
 
 const TABS = [
-  ['albums', 'Albums'], ['artists', 'Artists'], ['tracks', 'All songs'], ['favourites', 'Favourites'],
+  ['albums', 'Albums'], ['artists', 'Artists'], ['genres', 'Genres'], ['tracks', 'All songs'], ['favourites', 'Favourites'],
   ['recent-played', 'Recently played'], ['most-played', 'Most played'], ['recent-added', 'Recently added'], ['not-played', 'Not played'],
   ['playlists', 'Playlists'], ['folders', 'Folders'],
 ];
@@ -30,12 +30,13 @@ const cmp = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: t
 export function mountLibrary(root) {
   let tab = getPrefs().library.tab ?? 'albums';
   if (!TABS.some(([id]) => id === tab)) tab = 'albums';
-  let data = { albums: [], artists: [], tracks: [], byPath: new Map(), playlists: [], folders: [] };
+  let data = { albums: [], artists: [], tracks: [], byPath: new Map(), playlists: [], folders: [], genres: [] };
   let detail = null; // { type: 'album' | 'artist' | 'playlist', ... } shown over the tab
   let query = '';
   let folderPath = null; // normalised path of the folder being browsed; null lists the library folders
   let mostMode = 'tracks';
   let renderToken = 0;
+  let jumped = null; // the filter as a clicked genre left it
   const picked = new Set();   // paths of the selected songs; kept while the page is redrawn, dropped when you go somewhere else
   const plSets = new Map();   // playlist id -> Set of its paths, for the playlist filters
 
@@ -56,7 +57,13 @@ export function mountLibrary(root) {
     filterBtn.classList.toggle('open', open);
   }
   filterUI.el.id = 'lib-filters';
-  const tabs = h('div', { class: 'lib-tabs', role: 'tablist' }, TABS.map(([id, name]) => h('button', { class: 'lib-tab', type: 'button', role: 'tab', dataset: { tab: id }, onclick: () => { tab = id; detail = null; setPref('library.tab', id); render(); } }, name)));
+  const tabs = h('div', { class: 'lib-tabs', role: 'tablist' }, TABS.map(([id, name]) => h('button', { class: 'lib-tab', type: 'button', role: 'tab', dataset: { tab: id }, onclick: () => {
+    tab = id; detail = null; setPref('library.tab', id);
+    // A genre picked by clicking it (not a filter you set up) is let go when you move to another tab.
+    if (jumped && jumped === JSON.stringify(filter.rules)) { filterUI.clear(); updateBadge(); }
+    jumped = null;
+    render();
+  } }, name)));
   const scanBox = h('div', { class: 'lib-scan', hidden: true });
   const head = h('header', { class: 'v-head' },
     iconButton('close', 'Close and go back to Now playing', () => setView('now'), { cls: 'v-back' }),
@@ -68,8 +75,9 @@ export function mountLibrary(root) {
   async function load() {
     const [albums, artists, tracks, playlists, folders] = await Promise.all([api.albums(), api.artists(), api.tracks(), api.playlists(), api.libraryFolders()]);
     data = { albums, artists, tracks, playlists, folders, byPath: new Map(tracks.map((t) => [t.path, t])) };
-    filterUI.setLists({ formats: formatsIn(tracks), playlists });
-    render();
+    filterUI.setLists({ formats: formatsIn(tracks), playlists, genres: genreList(tracks) });
+    data.genres = genreList(tracks);
+    if (!takeRequest()) render();
   }
 
   // ---- building blocks ----
@@ -284,6 +292,41 @@ export function mountLibrary(root) {
     return h('div', { class: 'detail' }, button('All artists', () => { detail = null; render(); }, { iconName: 'chevronLeft', cls: 'crumb' }),
       h('div', { class: 'detail-text' }, h('h2', { class: 'detail-title' }, artist.name), h('div', { class: 'detail-meta' }, `${plural(artist.album_count, 'album')} · ${plural(artist.track_count, 'track')}`), paths.length ? actionsFor(paths) : null),
       albumGrid(albums));
+  }
+
+  // ---- genres ----
+
+  /** Shows only the songs of this genre: the filter becomes "Genre is any of <name>". */
+  function showGenre(name) {
+    filter.text = ''; query = ''; search.value = ''; detail = null;
+    filterUI.setRules([{ ...newRule('genres'), op: 'any', a: [name] }]);
+    jumped = JSON.stringify(filter.rules);
+    filterUI.show(false);
+    filterBtn.setAttribute('aria-expanded', 'false'); filterBtn.classList.remove('open');
+    updateBadge(); render();
+  }
+  /** A genre asked for from another page (Stats). True if there was one. */
+  function takeRequest() {
+    const want = state.libraryRequest;
+    if (!want?.genre) return false;
+    state.libraryRequest = null;
+    showGenre(want.genre);
+    return true;
+  }
+
+  function genresView() {
+    const q = query.toLowerCase();
+    const list = data.genres.filter((g) => !q || g.name.toLowerCase().includes(q));
+    if (!data.genres.length) return emptyNote('No songs here have a genre tag yet.');
+    if (!list.length) return emptyNote('No genres match.');
+    const pathsOf = (name) => data.tracks.filter((t) => hasGenre(t, name)).map((t) => t.path);
+    return h('div', { class: 'artist-list genre-list' }, list.map((g) => {
+      const open = () => showGenre(g.name);
+      const row = h('div', { class: 'artist-row', role: 'button', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
+        h('span', { class: 'ar-name' }, g.name), h('span', { class: 'ar-meta' }, plural(g.count, 'song')), quickPlay(async () => pathsOf(g.name), 'on-row'));
+      row.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(pathsOf(g.name)), ev.clientX, ev.clientY); });
+      return row;
+    }));
   }
 
   // ---- smart lists ----
@@ -535,6 +578,7 @@ export function mountLibrary(root) {
     else if (detail?.type === 'artist') body.append(artistDetail(detail.artist));
     else if (tab === 'albums') body.append(albumGrid(data.albums));
     else if (tab === 'artists') body.append(artistsView());
+    else if (tab === 'genres') body.append(genresView());
     else if (tab === 'tracks') body.append(allSongsView());
     else if (tab === 'favourites') body.append(favouritesView());
     else if (tab === 'recent-played') body.append(recentPlayedView());
@@ -565,7 +609,8 @@ export function mountLibrary(root) {
     if (visible() && (tab === 'favourites' || usesField('favourite'))) render();
   });
   on('stats', () => { if (visible() && (['recent-played', 'most-played', 'not-played'].includes(tab) || usesField('plays') || usesField('lastPlayed'))) render(); });
-  on('view', (v) => { if (v === 'library') refreshStats().catch(() => {}); });
+  on('view', (v) => { if (v === 'library') { refreshStats().catch(() => {}); takeRequest(); } });
+  on('library-request', () => { takeRequest(); });
   load().catch((e) => { console.error(e); body.append(emptyNote('The library could not be loaded.')); });
   return { reload: load };
 }

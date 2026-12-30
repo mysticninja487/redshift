@@ -21,6 +21,41 @@ const stat = (ctx, t) => ctx.stats?.get(t.path) ?? { plays: 0, last_played: 0 };
 export const QUALITY = [['lossless', 'Lossless'], ['lossy', 'Lossy'], ['hires', 'Hi-res (above 16-bit / 48 kHz)'], ['cd', 'CD quality (16-bit / 44.1 kHz)']];
 const qualityOf = (t, q) => ({ lossless: isLossless(t), lossy: !isLossless(t), hires: isHiRes(t), cd: isLossless(t) && (t.bit_depth ?? 16) === 16 && t.sample_rate === 44100 })[q];
 
+/**
+ * The genres in a raw tag, each on its own. "Rock//Pop//Jazz", "Rock; Pop" and "Rock\0Pop" all hold three
+ * or two; a single "/" or "-" stays inside a name ("R&B/Soul"). Mirrors `genres::split` in the core.
+ */
+export function splitGenres(raw) {
+  const out = [];
+  const seen = new Set();
+  for (const part of String(raw ?? '').split(/[\0;\r\n]|\/\//)) {
+    const g = part.trim();
+    const key = g.toLowerCase();
+    if (!g || seen.has(key)) continue;
+    seen.add(key);
+    out.push(g);
+  }
+  return out;
+}
+
+/** Every genre in the library with how many songs have it, most songs first. */
+export function genreList(tracks) {
+  const by = new Map();
+  for (const t of tracks) {
+    for (const g of splitGenres(t.genre)) {
+      const k = g.toLowerCase();
+      const e = by.get(k);
+      if (e) e.count++; else by.set(k, { name: g, count: 1 });
+    }
+  }
+  return [...by.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+export const hasGenre = (t, name) => {
+  const key = String(name).toLowerCase();
+  return splitGenres(t.genre).some((g) => g.toLowerCase() === key);
+};
+
 const baseName = (p) => String(p).split(/[\\/]/).pop();
 
 /**
@@ -32,7 +67,8 @@ export const FIELDS = [
   { id: 'artist', label: 'Artist', kind: 'text', get: (t) => t.artist },
   { id: 'album', label: 'Album', kind: 'text', get: (t) => t.album },
   { id: 'albumArtist', label: 'Album artist', kind: 'text', get: (t) => t.album_artist },
-  { id: 'genre', label: 'Genre', kind: 'text', get: (t) => t.genre },
+  { id: 'genres', label: 'Genre', kind: 'choice', options: 'genres', all: true, test: (t, g) => hasGenre(t, g) },
+  { id: 'genre', label: 'Genre (as typed in the tag)', kind: 'text', get: (t) => t.genre },
   { id: 'path', label: 'Folder or file name', kind: 'text', get: (t) => t.path },
   { id: 'year', label: 'Year', kind: 'number', get: (t) => t.year ?? null, hint: '1994' },
   { id: 'trackNo', label: 'Track number', kind: 'number', get: (t) => t.track_no ?? null },
@@ -60,12 +96,12 @@ export const OPS = {
   text: [['contains', 'contains'], ['not', 'does not contain'], ['is', 'is exactly'], ['starts', 'starts with'], ['ends', 'ends with'], ['empty', 'is empty'], ['filled', 'is not empty']],
   number: [['eq', 'is'], ['ge', 'is at least'], ['le', 'is at most'], ['between', 'is between'], ['empty', 'is not set'], ['filled', 'is set']],
   date: [['last', 'is within the last'], ['before', 'is before'], ['after', 'is after'], ['on', 'is on'], ['between', 'is between'], ['never', 'never happened'], ['ever', 'has a date']],
-  choice: [['any', 'is any of'], ['none', 'is none of']],
+  choice: [['any', 'is any of'], ['all', 'is all of'], ['none', 'is none of']],
   bool: [['yes', 'yes'], ['no', 'no']],
   playlist: [['in', 'is in'], ['notin', 'is not in']],
 };
 /** The operators that make sense for a field (a count is never "not set"; only some dates can be "never"). */
-export const opsFor = (f) => OPS[f.kind].filter(([op]) => !(f.always && (op === 'empty' || op === 'filled')) && !(f.kind === 'date' && !f.never && (op === 'never' || op === 'ever')));
+export const opsFor = (f) => OPS[f.kind].filter(([op]) => !(f.always && (op === 'empty' || op === 'filled')) && !(f.kind === 'choice' && op === 'all' && !f.all) && !(f.kind === 'date' && !f.never && (op === 'never' || op === 'ever')));
 export const DATE_UNITS = [['days', 'days'], ['weeks', 'weeks'], ['months', 'months'], ['years', 'years']];
 
 /** Operators that need no value. */
@@ -180,6 +216,7 @@ function matcher(r, ctx) {
     case 'choice': {
       const chosen = new Set(r.a);
       const hit = f.test ? (t) => [...chosen].some((q) => f.test(t, q)) : (t) => chosen.has(f.get(t, ctx));
+      if (r.op === 'all') return (t) => [...chosen].every((q) => f.test(t, q));
       return r.op === 'none' ? (t) => !hit(t) : hit;
     }
     case 'bool': return r.op === 'yes' ? (t) => !!f.get(t, ctx) : (t) => !f.get(t, ctx);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { applyFilter, sortResults, parseTime, dayStart, ago, ruleActive, newRule, emptyFilter, isLossless, isHiRes, formatsIn, detailLine, fold, playlistsNeeded, PRESETS, FIELDS, opsFor, fieldById } from '../js/filters.js';
+import { applyFilter, sortResults, parseTime, dayStart, ago, ruleActive, newRule, emptyFilter, isLossless, isHiRes, formatsIn, detailLine, fold, playlistsNeeded, PRESETS, FIELDS, opsFor, fieldById, splitGenres, genreList } from '../js/filters.js';
 
 const T = (o) => ({ title: '', artist: '', album: '', album_artist: '', genre: '', duration_secs: 200, format: 'flac', path: 'D:\\Music\\x.flac', size: 30e6, added: 0, modified: 0, ...o });
 const NOW = Date.UTC(2026, 10, 27, 12) / 1000;
@@ -126,3 +126,30 @@ for (const f of FIELDS) { assert.ok(opsFor(f).length > 0, f.id); const r = newRu
 assert.ok(!opsFor(fieldById('plays')).some(([o]) => o === 'empty') && !opsFor(fieldById('added')).some(([o]) => o === 'never') && opsFor(fieldById('lastPlayed')).some(([o]) => o === 'never'));
 assert.deepEqual(applyFilter(tracks, F('', [{ field: 'unknown-field', op: 'x', a: 'x' }]), ctx).length, 5, 'a rule for a field that does not exist is ignored');
 console.log('ok');
+
+// ---------- genres: each genre of a "A//B//C" tag is read on its own ----------
+{
+  const G = [
+    T({ title: 'one', genre: 'Rock//Pop//Jazz//Blues' }),
+    T({ title: 'two', genre: 'K-Pop//Dance' }),
+    T({ title: 'three', genre: 'pop; R&B/Soul' }),
+    T({ title: 'four', genre: '' }),
+  ];
+  const got = (op, a) => applyFilter(G, F('', [{ field: 'genres', op, a }])).map((t) => t.title);
+  assert.deepEqual(splitGenres('Rock//Pop//Jazz//Blues'), ['Rock', 'Pop', 'Jazz', 'Blues']);
+  assert.deepEqual(splitGenres(' Rock // Pop ;; rock\0R&B/Soul '), ['Rock', 'Pop', 'R&B/Soul']);
+  assert.deepEqual(splitGenres(''), []);
+  assert.deepEqual(splitGenres(undefined), []);
+  assert.deepEqual(got('any', ['Pop']), ['one', 'three'], 'exact: K-Pop is not Pop, case ignored');
+  assert.deepEqual(got('any', ['Blues', 'Dance']), ['one', 'two']);
+  assert.deepEqual(got('all', ['Pop', 'Jazz']), ['one']);
+  assert.deepEqual(got('all', ['Pop', 'Dance']), []);
+  assert.deepEqual(got('none', ['Pop']), ['two', 'four']);
+  assert.deepEqual(got('any', []), ['one', 'two', 'three', 'four'], 'nothing picked yet does nothing');
+  const list = genreList(G);
+  assert.deepEqual(list[0], { name: 'Pop', count: 2 });
+  assert.equal(list.length, 7);
+  assert.deepEqual(opsFor(fieldById('genres')).map(([o]) => o), ['any', 'all', 'none']);
+  assert.deepEqual(opsFor(fieldById('format')).map(([o]) => o), ['any', 'none']);
+}
+console.log('genre filters ok');

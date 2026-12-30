@@ -1,6 +1,7 @@
 // "Song info": everything the player knows about one song, in one dialog. Opened from the song
 // right-click menu, the info button beside the title on Now Playing, or the I key.
 
+import { splitGenres } from '../filters.js';
 import { api, COVER, coverUrl } from '../api.js';
 import { isServerPath, isStreamPath, state } from '../state.js';
 import { dateLocale, fmtKhz, fmtTime, h, plural, toast } from '../util.js';
@@ -49,7 +50,7 @@ export function infoSections(info) {
       ['Artist', known(m.artist, ['Unknown Artist'])],
       ['Album', known(m.album, ['Unknown Album'])],
       ['Album artist', m.album_artist !== m.artist ? m.album_artist : ''],
-      ['Genre', m.genre],
+      ['Genre', splitGenres(m.genre).join(', ')],
       ['Year', m.year],
       ['Track', m.track_no ? (m.disc_no && m.disc_no > 1 ? `${m.track_no} (disc ${m.disc_no})` : m.track_no) : ''],
       ['Lyrics', lyrics],

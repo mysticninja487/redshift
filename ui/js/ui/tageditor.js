@@ -54,7 +54,7 @@ export async function openTagEditor(paths, { tab = 'details' } = {}) {
       const same = vals.every((v) => v === vals[0]);
       const start = same && vals[0] !== '' ? String(vals[0]) : '';
       initial.set(f.key, { start, mixed: !same });
-      const input = h(f.area ? 'textarea' : 'input', { class: `text-input tg-input${f.area ? ' tg-area' : ''}`, id: `tg-${f.key}`, value: f.area ? undefined : start, rows: f.area ? 2 : undefined,
+      const input = h(f.area ? 'textarea' : 'input', { class: `text-input tg-input${f.area ? ' tg-area' : ''}`, id: `tg-${f.key}`, value: f.area ? undefined : start, title: f.key === 'genre' ? 'Separate several genres with //' : undefined, rows: f.area ? 2 : undefined,
         type: f.area ? undefined : 'text', inputmode: f.num ? 'numeric' : undefined, placeholder: same ? '' : 'Different in each song', autocomplete: 'off', spellcheck: f.num ? 'false' : 'true',
         oninput: () => { touched.add(f.key); input.removeAttribute('aria-invalid'); touchedAny(); } });
       if (f.area) input.value = start;

@@ -98,7 +98,7 @@ pub fn read_meta(path: &Path) -> Result<TrackMeta> {
         album_artist: album_artist.unwrap_or_else(|| artist.clone()),
         artist,
         album: Some(text(|t| t.album())).filter(|s| !s.is_empty()).unwrap_or_else(|| UNKNOWN_ALBUM.to_string()),
-        genre: text(|t| t.genre()),
+        genre: genre_of(tag),
         year: tag.and_then(|t| t.date()).map(|d| d.year),
         track_no: tag.and_then(|t| t.track()),
         disc_no: tag.and_then(|t| t.disk()),
@@ -116,6 +116,19 @@ pub fn read_meta(path: &Path) -> Result<TrackMeta> {
         added: 0,
         size: fs_meta.len(),
     })
+}
+
+/// Every genre in the tag, joined with `//`. Tags that keep several values (ID3v2.4, Vorbis, MP4) hand
+/// them over one by one, so all of them are read, not only the first.
+pub(crate) fn genre_of(tag: Option<&Tag>) -> String {
+    let Some(tag) = tag else { return String::new() };
+    let all: Vec<&str> = tag.get_strings(ItemKey::Genre).collect();
+    if all.is_empty() {
+        return tag.genre().map(|s| s.trim().to_string()).unwrap_or_default();
+    }
+    // One value is kept as written ("Rock//Pop" stays so); several are joined the same way.
+    let all: Vec<&str> = all.into_iter().map(str::trim).filter(|g| !g.is_empty()).collect();
+    all.join(crate::genres::SEP)
 }
 
 fn open_tagged(path: &Path) -> Result<TaggedFile> {
@@ -336,5 +349,38 @@ mod tests {
         for no in ["a.txt", "b.jpg", "noext", "c.lrc", ".flac.bak"] {
             assert!(!is_audio_file(Path::new(no)), "{no}");
         }
+    }
+
+    /// Writes the genres as separate values, the way ID3v2.4 and Vorbis allow, and reads the file back.
+    fn with_genre_values(name: &str, values: &[&str]) -> (tempfile::TempDir, TrackMeta) {
+        use lofty::config::WriteOptions;
+        use lofty::tag::TagExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(name);
+        fs::copy(fixture(name), &p).unwrap();
+        let tagged = open_tagged(&p).unwrap();
+        let mut tag = tagged.primary_tag().or_else(|| tagged.first_tag()).unwrap().clone();
+        tag.remove_key(ItemKey::Genre);
+        for v in values {
+            tag.push(lofty::tag::TagItem::new(ItemKey::Genre, lofty::tag::ItemValue::Text((*v).to_string())));
+        }
+        tag.save_to_path(&p, WriteOptions::default()).unwrap();
+        let m = read_meta(&p).unwrap();
+        (dir, m)
+    }
+
+    #[test]
+    fn every_genre_of_a_multi_value_tag_is_read_not_only_the_first() {
+        for name in ["tagged.flac", "tagged.opus"] {
+            let (_d, m) = with_genre_values(name, &["Rock", "Pop", "Jazz"]);
+            assert_eq!(crate::genres::split(&m.genre), ["Rock", "Pop", "Jazz"], "{name}: {:?}", m.genre);
+        }
+    }
+
+    #[test]
+    fn a_genre_written_with_double_slashes_is_kept_as_written() {
+        let (_d, m) = with_genre_values("tagged.flac", &["Rock//Pop//Jazz//Blues"]);
+        assert_eq!(m.genre, "Rock//Pop//Jazz//Blues");
+        assert_eq!(crate::genres::split(&m.genre).len(), 4);
     }
 }

@@ -53,3 +53,10 @@
   .t-row, .t-row.has-extra, .t-row.has-extra.wide:not(.sel) { grid-template-columns: 44px minmax(0, 2fr) minmax(0, 1.2fr) 30px 56px; gap: 8px; }
   .t-row.sel, .t-row.sel.has-extra, .t-row.sel.has-extra.wide { grid-template-columns: 26px 44px minmax(0, 2fr) minmax(0, 1.2fr) 30px 56px; }
 }
+
+/* Genre picker: a search box over the genres of the library, each with its number of songs. */
+.lf-genre-picker { display: grid; gap: 8px; min-width: 0; flex: 1; }
+.lf-genre-find { max-width: 260px; }
+.lf-genres { max-height: 168px; overflow-y: auto; align-content: flex-start; padding-right: 4px; }
+.lf-count { margin-left: 6px; opacity: .6; font-variant-numeric: tabular-nums; font-size: .72rem; }
+.lf-chip.on .lf-count { opacity: .85; }

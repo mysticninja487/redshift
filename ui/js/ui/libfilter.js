@@ -12,7 +12,7 @@ const holds = (filter, preset) => preset.rules.every((p) => filter.rules.some((r
 
 export function filterPanel({ onChange }) {
   const filter = emptyFilter();
-  let formats = [], playlists = [];
+  let formats = [], playlists = [], genres = [];
   const changed = debounce(() => onChange(), 180);
   const rulesBox = h('div', { class: 'lf-rules' });
   const chips = h('div', { class: 'lf-presets', role: 'group', 'aria-label': 'Quick filters' });
@@ -60,6 +60,35 @@ export function filterPanel({ onChange }) {
     return box;
   }
 
+  /** Genres to pick from: every genre in the library with its song count, narrowed by typing. */
+  function genrePicker(rule) {
+    const SHOWN = 36;
+    const find = h('input', { class: 'text-input lf-input lf-genre-find', type: 'search', placeholder: `Find a genre (${genres.length})`, 'aria-label': 'Find a genre' });
+    const list = h('div', { class: 'lf-choices lf-genres', role: 'group', 'aria-label': 'Genres' });
+    const paint = () => {
+      clear(list);
+      const q = find.value.trim().toLowerCase();
+      const byName = new Map(genres.map((g) => [g.name.toLowerCase(), g]));
+      // What is picked stays visible (even a genre no song has any more), then the rest by number of songs.
+      const picked = rule.a.map((n) => byName.get(String(n).toLowerCase()) ?? { name: n, count: 0 });
+      const rest = genres.filter((g) => !rule.a.some((n) => String(n).toLowerCase() === g.name.toLowerCase()) && (!q || g.name.toLowerCase().includes(q)));
+      const shown = [...picked, ...rest.slice(0, q ? 200 : SHOWN)];
+      for (const g of shown) {
+        const on = rule.a.some((n) => String(n).toLowerCase() === g.name.toLowerCase());
+        list.append(h('button', { class: `lf-chip${on ? ' on' : ''}`, type: 'button', 'aria-pressed': String(on), dataset: { genre: g.name }, onclick: () => {
+          rule.a = on ? rule.a.filter((n) => String(n).toLowerCase() !== g.name.toLowerCase()) : [...rule.a, g.name];
+          refreshState(); paint(); onChange();
+        } }, h('span', { translate: 'no' }, g.name), h('span', { class: 'lf-count' }, String(g.count))));
+      }
+      const more = rest.length - (q ? 200 : SHOWN);
+      if (more > 0) list.append(h('span', { class: 'hint' }, q ? `${more} more, type more to narrow them` : `${more} more: type to find them`));
+      if (!shown.length) list.append(h('span', { class: 'hint' }, genres.length ? 'No genre matches.' : 'No genres in the library yet.'));
+    };
+    find.addEventListener('input', paint);
+    paint();
+    return h('div', { class: 'lf-genre-picker' }, find, list);
+  }
+
   function valueControls(rule) {
     const f = fieldById(rule.field);
     const unary = ['empty', 'filled', 'never', 'ever', 'yes', 'no'].includes(rule.op);
@@ -74,6 +103,7 @@ export function filterPanel({ onChange }) {
         select({ label: 'Unit', value: rule.unit, options: DATE_UNITS.map(([value, label]) => ({ value, label })), onChange: (v) => { rule.unit = v; refreshState(); onChange(); } }));
       return rule.op === 'between' ? h('span', { class: 'lf-pair' }, input(rule, 'a', { type: 'date', label: 'From' }), h('span', { class: 'lf-and' }, 'and'), input(rule, 'b', { type: 'date', label: 'To' })) : input(rule, 'a', { type: 'date', label: f.label });
     }
+    if (f.kind === 'choice' && f.options === 'genres') return genrePicker(rule);
     if (f.kind === 'choice') return choiceChips(rule, f.fixed ?? formats.map((x) => [x, x]));
     if (f.kind === 'playlist') return choiceChips(rule, [['*', 'Any playlist'], ...playlists.map((p) => [p.id, p.name])]);
     return h('span', { class: 'lf-none' });
@@ -118,8 +148,11 @@ export function filterPanel({ onChange }) {
     setLists(next) {
       if (next.formats) formats = next.formats;
       if (next.playlists) playlists = next.playlists;
+      if (next.genres) genres = next.genres;
       if (!el.hidden) paintRules();
     },
+    /** Replaces the rules (a genre picked elsewhere in the app), keeping nothing of the old ones. */
+    setRules(rules) { filter.rules = rules; filter.match = 'all'; if (!el.hidden) paintRules(); else { paintMatch(); paintChips(); } },
     show(on) { el.hidden = !on; if (on) paintRules(); },
     get visible() { return !el.hidden; },
     /** Rules that do something. */

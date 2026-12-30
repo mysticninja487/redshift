@@ -46,7 +46,15 @@ pub struct TopAlbum {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct GenreShare {
     pub name: String,
+    /// Listening time, shared out equally between a song's genres, so every genre's `secs` adds up to the
+    /// total listening time. This is what the ranking uses.
     pub secs: f64,
+    /// Listening time with every genre of a song given all of it ("how long did I listen to Rock").
+    pub full_secs: f64,
+    /// Counted plays of songs with this genre (a song of two genres counts for both).
+    pub plays: u32,
+    /// Different songs with this genre that were played.
+    pub tracks: u32,
 }
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DecadeShare {
@@ -90,21 +98,19 @@ fn is_a_genre(name: &str) -> bool {
     !key.is_empty() && !NOT_A_GENRE.contains(&key.as_str())
 }
 
-/// The genres in a tag, which may hold several ("Rock; Pop"). Names that aren't music genres are
-/// left out. Never empty: a song with no usable genre is "Unknown".
-fn genres_of(t: &TrackMeta) -> Vec<String> {
-    let v: Vec<String> = t
-        .genre
-        .split([';', '\0'])
-        .map(|g| g.trim())
-        .filter(|g| is_a_genre(g))
-        .map(str::to_owned)
-        .collect();
+/// The genres in a raw tag (`Rock//Pop`, `Rock; Pop`), each read on its own. Names that aren't music
+/// genres are left out. Never empty: a song with no usable genre is "Unknown".
+fn usable_genres(raw: &str) -> Vec<String> {
+    let v: Vec<String> = crate::genres::split(raw).into_iter().filter(|g| is_a_genre(g)).collect();
     if v.is_empty() {
         vec!["Unknown".to_owned()]
     } else {
         v
     }
+}
+
+fn genres_of(t: &TrackMeta) -> Vec<String> {
+    usable_genres(&t.genre)
 }
 
 fn by_secs_then_plays<T>(items: &mut [(f64, u32, T)]) {
@@ -120,7 +126,8 @@ pub fn report(history: &History, lib: &HashMap<&Path, &TrackMeta>, from: u64, to
     let mut out = Report { secs: total.secs, plays: total.plays, hours: history.by_hour(from, to, tz_offset_min).to_vec(), ..Default::default() };
     let mut artists: HashMap<String, (f64, u32, HashSet<&Path>, (f64, &Path))> = HashMap::new();
     let mut albums: HashMap<(String, String), (f64, u32, (f64, &Path))> = HashMap::new();
-    let mut genres: HashMap<String, (String, f64)> = HashMap::new();
+    // lower-case name -> (name, shared secs, full secs, plays, songs)
+    let mut genres: HashMap<String, (String, f64, f64, u32, u32)> = HashMap::new();
     let mut decades: HashMap<u16, f64> = HashMap::new();
     let mut tracks: Vec<(f64, u32, &TrackMeta)> = Vec::new();
 
@@ -133,6 +140,19 @@ pub fn report(history: &History, lib: &HashMap<&Path, &TrackMeta>, from: u64, to
         out.tracks_heard += 1;
         if first.get(path).is_some_and(|&t| t >= from && t < to) {
             out.new_tracks += 1;
+        }
+        // Genres come from the library's tags; a song the library no longer has (moved, deleted, streamed)
+        // keeps the genres the log remembered for it, so it still counts towards the ranking.
+        let raw_genre = lib.get(path).map(|t| t.genre.as_str()).or_else(|| history.genre(path));
+        if let Some(raw) = raw_genre {
+            let gs = usable_genres(raw);
+            for g in &gs {
+                let e = genres.entry(g.to_lowercase()).or_insert_with(|| (g.clone(), 0.0, 0.0, 0, 0));
+                e.1 += heard.secs / gs.len() as f64;
+                e.2 += heard.secs;
+                e.3 += heard.plays;
+                e.4 += 1;
+            }
         }
         // Songs that have left the library still count in the totals, but can't be named.
         let Some(t) = lib.get(path).copied() else { continue };
@@ -156,10 +176,6 @@ pub fn report(history: &History, lib: &HashMap<&Path, &TrackMeta>, from: u64, to
             if heard.secs > e.2 .0 {
                 e.2 = (heard.secs, *path);
             }
-        }
-        let gs = genres_of(t);
-        for g in &gs {
-            genres.entry(g.to_lowercase()).or_insert_with(|| (g.clone(), 0.0)).1 += heard.secs / gs.len() as f64;
         }
         if let Some(y) = t.year.filter(|y| (1900..2100).contains(y)) {
             *decades.entry(y / 10 * 10).or_default() += heard.secs;
@@ -192,8 +208,9 @@ pub fn report(history: &History, lib: &HashMap<&Path, &TrackMeta>, from: u64, to
     by_secs_then_plays(&mut list);
     out.top_albums = list.into_iter().take(TOP).map(|(secs, plays, (album, artist, path))| TopAlbum { album, artist, secs, plays, path }).collect();
 
-    let mut g: Vec<GenreShare> = genres.into_values().map(|(name, secs)| GenreShare { name, secs }).collect();
-    g.sort_by(|a, b| b.secs.total_cmp(&a.secs).then(a.name.cmp(&b.name)));
+    let mut g: Vec<GenreShare> =
+        genres.into_values().map(|(name, secs, full_secs, plays, tracks)| GenreShare { name, secs, full_secs, plays, tracks }).collect();
+    g.sort_by(|a, b| b.secs.total_cmp(&a.secs).then(b.plays.cmp(&a.plays)).then(a.name.cmp(&b.name)));
     out.genres = g;
     let mut d: Vec<DecadeShare> = decades.into_iter().map(|(decade, secs)| DecadeShare { decade, secs }).collect();
     d.sort_by_key(|x| x.decade);
@@ -551,6 +568,56 @@ mod tests {
         assert_eq!(g("Unknown"), Some(50.0));
         assert_eq!(r.decades.iter().map(|d| d.decade).collect::<Vec<_>>(), vec![1960, 1990]);
         assert_eq!(r.hours.len(), 24);
+    }
+
+    #[test]
+    fn double_slash_genres_are_ranked_one_by_one_with_shared_and_full_time_and_plays() {
+        let lib = vec![
+            t("/a.flac", "A", "X", "AA", "Rock//Pop//Jazz//Blues", 2001),
+            t("/b.flac", "B", "X", "AA", "Pop//K-Pop", 2002),
+            t("/c.flac", "C", "Y", "CC", "R&B/Soul", 2003),
+        ];
+        let by: HashMap<&Path, &TrackMeta> = lib.iter().map(|t| (t.path.as_path(), t)).collect();
+        let h = history_with(|h| {
+            h.add(Path::new("/a.flac"), NOW - 100, 400.0, 2);
+            h.add(Path::new("/b.flac"), NOW - 100, 200.0, 1);
+            h.add(Path::new("/c.flac"), NOW - 100, 60.0, 1);
+        });
+        let r = report(&h, &by, 0, NOW, 0);
+        let g = |n: &str| r.genres.iter().find(|g| g.name == n).unwrap_or_else(|| panic!("no {n}: {:?}", r.genres)).clone();
+        // Four genres share the 400 s of A; Pop also has half of B's 200 s.
+        assert_eq!((g("Rock").secs, g("Rock").full_secs, g("Rock").plays, g("Rock").tracks), (100.0, 400.0, 2, 1));
+        assert_eq!((g("Pop").secs, g("Pop").full_secs, g("Pop").plays, g("Pop").tracks), (200.0, 600.0, 3, 2));
+        assert_eq!(g("K-Pop").secs, 100.0, "K-Pop is its own genre, not Pop");
+        assert_eq!(g("R&B/Soul").secs, 60.0, "a single slash stays inside the name");
+        assert_eq!(r.genres[0].name, "Pop", "most listened first");
+        let shared: f64 = r.genres.iter().map(|g| g.secs).sum();
+        assert!((shared - 660.0).abs() < 1e-6, "shared time adds up to the listening time, got {shared}");
+    }
+
+    #[test]
+    fn songs_that_left_the_library_keep_their_remembered_genres_in_the_ranking() {
+        let lib = vec![t("/here.flac", "Here", "X", "AA", "Rock", 2001)];
+        let by: HashMap<&Path, &TrackMeta> = lib.iter().map(|t| (t.path.as_path(), t)).collect();
+        let h = history_with(|h| {
+            h.add(Path::new("/here.flac"), NOW - 100, 100.0, 1);
+            h.add(Path::new("/gone.flac"), NOW - 100, 300.0, 1);
+            h.add(Path::new("/never-tagged.flac"), NOW - 100, 30.0, 1);
+            h.set_genre(Path::new("/gone.flac"), "Folk//Rock");
+        });
+        let r = report(&h, &by, 0, NOW, 0);
+        let g = |n: &str| r.genres.iter().find(|g| g.name == n).map(|g| g.secs);
+        assert_eq!(g("Folk"), Some(150.0));
+        assert_eq!(g("Rock"), Some(250.0));
+        assert_eq!(g("Unknown"), None, "a song nobody knows anything about isn't counted as Unknown");
+        assert_eq!(r.tracks_heard, 3);
+        // The library's tag wins over what was remembered, even when it has changed.
+        let h = history_with(|h| {
+            h.add(Path::new("/here.flac"), NOW - 100, 100.0, 1);
+            h.set_genre(Path::new("/here.flac"), "Metal");
+        });
+        let r = report(&h, &by, 0, NOW, 0);
+        assert!(r.genres.iter().any(|g| g.name == "Rock") && !r.genres.iter().any(|g| g.name == "Metal"));
     }
 
     #[test]

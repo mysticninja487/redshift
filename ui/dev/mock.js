@@ -31,7 +31,7 @@ function makeLibrary() {
       const r = rnd(hash(a.title + title) + SEED);
       const path = `/music/${a.artist}/${a.title}/${String(i + 1).padStart(2, '0')} ${title}.${a.codec}`;
       tracks.push({
-        path, title, artist: a.artist, album: a.title, album_artist: a.artist, genre: ['Indie', 'Electronic', 'Folk', 'Ambient'][ai % 4], year: a.year,
+        path, title, artist: a.artist, album: a.title, album_artist: a.artist, genre: ['Indie//Rock//Dream Pop', 'Electronic//Synthwave', 'Folk//Indie//Acoustic', 'Ambient//Electronic//Downtempo//Chillout'][ai % 4], year: a.year,
         track_no: i + 1, disc_no: 1, duration_secs: Math.round(150 + r() * 140), sample_rate: a.rate, bit_depth: a.bits, channels: 2,
         bitrate_kbps: a.codec === 'opus' ? 128 : null, format: a.codec, replaygain_track_db: +(-3 - r() * 6).toFixed(1), replaygain_album_db: -5.2,
         replaygain_track_peak: 0.97, has_embedded_lyrics: false, modified: 1, size: 1e7, added: NOW - Math.floor((ai * 9 + i * 0.7) * 86400 * 0.6 + r() * 3600), _album: ai,
@@ -408,8 +408,12 @@ function listeningReport(from, to, tz) {
     a.secs += h.secs; a.plays += h.plays; a.tracks++; if (h.secs > a.best) { a.best = h.secs; a.path = path; }
     const k = `${t.album}|${t.album_artist}`, b = alb.get(k) ?? alb.set(k, { album: t.album, artist: t.album_artist, secs: 0, plays: 0, path, best: -1 }).get(k);
     b.secs += h.secs; b.plays += h.plays; if (h.secs > b.best) { b.best = h.secs; b.path = path; }
-    const gs = (t.genre || 'Unknown').split(';').map((g) => g.trim()).filter(Boolean);
-    for (const g of gs) gen.set(g, (gen.get(g) ?? 0) + h.secs / gs.length);
+    let gs = t.genre.split(/;|\/\//).map((g) => g.trim()).filter(Boolean);
+    if (!gs.length) gs = ['Unknown'];
+    for (const g of gs) {
+      const e = gen.get(g) ?? gen.set(g, { name: g, secs: 0, full_secs: 0, plays: 0, tracks: 0 }).get(g);
+      e.secs += h.secs / gs.length; e.full_secs += h.secs; e.plays += h.plays; e.tracks++;
+    }
     if (t.year) dec.set(Math.floor(t.year / 10) * 10, (dec.get(Math.floor(t.year / 10) * 10) ?? 0) + h.secs);
   }
   list.sort((a, b) => b.plays - a.plays || b.secs - a.secs);
@@ -417,7 +421,7 @@ function listeningReport(from, to, tz) {
   return {
     secs: rows.reduce((n, x) => n + x.secs, 0), plays: rows.reduce((n, x) => n + x.plays, 0), tracks_heard: per.size, artists_heard: art.size, new_tracks: newT,
     top_tracks: list.slice(0, 10), top_artists: [...art.values()].sort((a, b) => b.secs - a.secs).slice(0, 10).map(strip), top_albums: [...alb.values()].sort((a, b) => b.secs - a.secs).slice(0, 10).map(strip),
-    genres: [...gen].map(([name, secs]) => ({ name, secs })).sort((a, b) => b.secs - a.secs), hours, decades: [...dec].map(([decade, secs]) => ({ decade, secs })).sort((a, b) => a.decade - b.decade),
+    genres: [...gen.values()].sort((a, b) => b.secs - a.secs), hours, decades: [...dec].map(([decade, secs]) => ({ decade, secs })).sort((a, b) => a.decade - b.decade),
   };
 }
 function mockMixes() {
@@ -480,7 +484,7 @@ const cmds = {
   sleep_status: () => sleepStatus(),
   listening_totals: ({ ranges }) => ranges.map(([a, b]) => { const rows = heardIn(a, b); return { secs: rows.reduce((n, x) => n + x.secs, 0), plays: rows.reduce((n, x) => n + x.plays, 0) }; }),
   listening_report: ({ from, to, tzOffsetMin }) => listeningReport(from, to, tzOffsetMin),
-  app_info: () => ({ version: '0.7.28', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
+  app_info: () => ({ version: '0.7.29', data_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.redshift.player', os: 'windows' }),
   open_data_folder: () => null,
   song_info: ({ path }) => {
     const t = tracks.find((x) => x.path === path); if (!t) throw new Error('That file isn\u2019t there any more');
@@ -569,7 +573,7 @@ const cmds = {
     if (!S.online.enabled) throw 'online features are turned off';
     NET_LOG.unshift({ time: Math.floor(Date.now() / 1000), purpose: 'Update check', host: 'api.github.com', url: 'https://api.github.com/repos/mysticninja487/redshift/releases/latest', status: 200, bytes: 1180, cached: false, error: null });
     await new Promise((r) => setTimeout(r, 300));
-    return globalThis.__mockUpdate ?? { current: '0.7.28', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
+    return globalThis.__mockUpdate ?? { current: '0.7.29', latest: '0.8.0', newer: true, url: 'https://github.com/mysticninja487/redshift/releases/tag/v0.6.6', notes: 'Online playlist import for YouTube.\nFixes and small improvements.', asset: { name: 'Redshift_0.6.6_x64-setup.exe', url: 'https://github.com/mysticninja487/redshift/releases/download/v0.6.6/Redshift_0.6.6_x64-setup.exe', size: 31457280, sha256: null, kind: 'installer' } };
   },
   download_update: async ({ asset }) => { for (let i = 1; i <= 10; i++) { emit('update-progress', { done: asset.size * i / 10, total: asset.size }); await new Promise((r) => setTimeout(r, 120)); } return '/mock/updates/' + asset.name; },
   install_update: () => { globalThis.__mockInstalled = true; },

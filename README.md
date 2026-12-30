@@ -78,6 +78,7 @@ Every shortcut can be changed in Settings > Shortcuts.
 - Import a public Deezer, Spotify or YouTube playlist from its link, or a pasted list of songs (`Artist - Title` per line, or a Spotify CSV export such as Exportify's): songs are matched to your files by title, artist and length, the ones you don't have are listed and can be copied, and the playlist is made from the ones you do. Deezer is read from its open API (any length); Spotify has no open API for this, so its public embed page is read, which shows the first 100 songs and can break if Spotify changes it. YouTube is read through the same data call its own web page uses (any length), falling back to the page itself. When a service changes its format the import says so, and the pasted-list route still works.
 - Playlists with M3U / M3U8 import and export; playlists from another device are matched to your library by name and folder, and anything missing is kept and can be relinked later.
 - **Tag editor** (`T`, or right-click a song, album or artist > Edit tags…): title, artist, album, genre, year, track and disc numbers, comment, cover art and lyrics, for one song or a whole album at once. Only the fields you touch are written, to a copy that replaces the original once it is complete.
+- **Genres**: a song can have several, written `Rock//Pop//Jazz` (`;` and separate tag values work too; a single `/` stays part of a name, as in `R&B/Soul`). Each counts on its own: browse them on the **Genres** tab, or filter for any, all or none of the ones you pick.
 - **Song info** (`I`): tags, format, bitrate, sample rate, ReplayGain, play history and where the file is.
 
 <p align="center">
@@ -87,6 +88,7 @@ Every shortcut can be changed in Settings > Shortcuts.
 ### Stats and mixes
 
 - Listening time for today, this week, month and year, each compared with the stretch before; your top song, artist and album; your taste (genres, time of day, how much was new, which era); and a listening streak.
+- **Genre ranking**: every genre you listened to, with its share of your time, plays and songs. A song's time is split between its genres; click a genre to see its songs. Songs you later move or delete keep their genres in the ranking.
 - **Mixes for you**, made from your listening and refreshed daily: On repeat, Take me back, a mix per top genre and artist, Fresh picks and favourites. Play, queue or save any as a playlist.
 - **Play story**: a short slideshow of your day, week, month or year.
 - A song counts as played after a share of its length you choose (1–100%, 50% by default); skipped songs do not count.
@@ -169,6 +171,10 @@ Settings > Online has a main switch. Nothing goes over the network until it is o
 | Playlist import | `api.deezer.com`, `open.spotify.com`, `www.youtube.com` | The playlist link's address, only when you press Find songs in Library > Playlists > Import online; no account or sign-in, so only public playlists |
 | Update check | `api.github.com`, and `github.com` (the project's public release feed) when the API is limiting requests | Nothing about you or your music; it asks for the latest release at startup (and every few hours) and tells you if there is a newer one |
 | Update download | `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | Only when you press Update now: the release file from this project's own GitHub page, checked against GitHub's checksum before it is run |
+
+#### Offline songs
+
+Right-click a song from your server, the Internet Archive or YouTube Music (or a selection of them) and choose **Keep offline**. Redshift saves the song as a file in the `offline` folder of its data folder, exactly as the source sends it (no conversion; a lossless song stays lossless), one song at a time in the background. From then on the song plays from that file: no network, instant start, any seek, and it works with Go online off. Its place in the queue, favourites, playlists, history and Stats does not change. **Remove offline copy** takes the file away and the song streams again. Settings > Online > Offline songs shows how much is kept and has a size limit (default 2 GB; new copies stop when it is full, nothing is deleted on its own) and Remove all offline copies. Saving a song needs Go online and that source's own switch. YouTube Music copies are lossy, like its stream, and saving them is as much against YouTube's terms as streaming is.
 
 #### Scrobbling
 

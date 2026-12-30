@@ -50,10 +50,12 @@ const THUMB_CACHE_BYTES: usize = 24 * 1024 * 1024;
 
 pub const SETTINGS_FILE: &str = "settings.json";
 mod archive;
+mod offline;
 mod scrobble;
 mod server;
 mod ytmusic;
 pub use ytmusic::{AccountStatus, CachedPage, InstallState, SyncReport, TestStep, YtSong};
+pub use offline::{OfflineError, OfflineStatus};
 pub use scrobble::{ScrobbleService, ScrobbleStatus};
 pub use server::{ServerAlbumView, ServerArtistView, ServerPlaylistView, ServerSettings};
 
@@ -434,6 +436,7 @@ pub struct App {
     archive: Mutex<archive::ArchiveState>,
     ytm: Mutex<ytmusic::YtmState>,
     scrobble: Mutex<scrobble::ScrobbleState>,
+    offline: Mutex<offline::OfflineState>,
     /// Keeps the Discord profile line right; see [`crate::presence`].
     presence: Mutex<crate::presence::Runner>,
     /// The title, artist and album of the song on Discord, so the file is not read every second.
@@ -470,7 +473,9 @@ impl App {
         let archive_state = archive::ArchiveState::load(&data_dir);
         let ytm_state = ytmusic::YtmState::load(&data_dir);
         let scrobble_state = scrobble::ScrobbleState::load(&data_dir);
+        let offline_state = offline::OfflineState::load(&data_dir);
         net.set_server(Some(&server_config));
+        net.set_offline_dir(Some(data_dir.join("offline")));
         player_config.net = Some(net.clone());
         let saved_device = settings.device.clone();
         player_config.exclusive |= settings.exclusive;
@@ -528,6 +533,7 @@ impl App {
             archive: Mutex::new(archive_state),
             ytm: Mutex::new(ytm_state),
             scrobble: Mutex::new(scrobble_state),
+            offline: Mutex::new(offline_state),
             presence: Mutex::new(crate::presence::Runner::default()),
             presence_meta: Mutex::new(None),
             presence_cover: Mutex::new(None),
@@ -1450,7 +1456,14 @@ impl App {
         let current = current.filter(|c| !crate::util::is_url(&c.path));
         if let Some(cur) = &current {
             if playing && self.settings.lock().record_history {
-                self.history.lock().add(&cur.path, now_secs(), dt.clamp(0.0, 5.0), u16::from(tick.counted));
+                // The genres are read before the history is locked (the report locks them the other way round).
+                let genre = self.library.lock().get(&cur.path).map(|t| t.genre.clone());
+                let mut h = self.history.lock();
+                h.add(&cur.path, now_secs(), dt.clamp(0.0, 5.0), u16::from(tick.counted));
+                if let Some(g) = genre {
+                    h.set_genre(&cur.path, &g);
+                }
+                drop(h);
                 self.history_dirty.store(true, Ordering::Release);
             }
         }
@@ -1521,7 +1534,12 @@ impl App {
         let lib = self.library.lock();
         let tracks = lib.tracks();
         let by: std::collections::HashMap<&Path, &TrackMeta> = tracks.iter().map(|t| (t.path.as_path(), *t)).collect();
-        insights::report(&self.history.lock(), &by, from, to, tz_offset_min.clamp(-14 * 60, 14 * 60))
+        let mut history = self.history.lock();
+        // Songs heard before genres were recorded get theirs now, while the library still has them.
+        if history.refresh_genres(|p| by.get(p).map(|t| t.genre.as_str())) {
+            self.history_dirty.store(true, Ordering::Release);
+        }
+        insights::report(&history, &by, from, to, tz_offset_min.clamp(-14 * 60, 14 * 60))
     }
     /// Mixes made from the history, the play counts and the favourites, for today.
     pub fn mixes(&self) -> Vec<Mix> {

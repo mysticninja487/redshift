@@ -358,6 +358,13 @@ export function setView(view) {
   emit('view', view);
 }
 
+/** Opens the library with only the songs of one genre (the Genres tab, the Stats genre list). */
+export function showGenreInLibrary(name) {
+  state.libraryRequest = { genre: name };
+  if (state.view === 'library') emit('library-request');
+  else setView('library');
+}
+
 // ---- actions the panels share ----
 
 export const playPaths = (paths, start = 0) => act(api.setQueue(paths, start, true));

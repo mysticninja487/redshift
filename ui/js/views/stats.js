@@ -3,7 +3,7 @@
 
 import { api, COVER, coverUrl } from '../api.js';
 import { on } from '../bus.js';
-import { act, playPaths, queueAdd, setView } from '../controller.js';
+import { act, playPaths, queueAdd, setView, showGenreInLibrary } from '../controller.js';
 import { state } from '../state.js';
 import { dateLocale, h, plural, toast } from '../util.js';
 import { button, iconButton } from '../ui/controls.js';
@@ -113,6 +113,7 @@ export function mountStats(root) {
   let token = 0, timer = 0, loaded = false;
   let last = null; // what the story is made from: the shown period's numbers
   let mixList = [];
+  let allGenres = false; // the genre ranking opened past its first rows; kept while the page repaints
 
   const back = iconButton('close', 'Close and go back to Now playing', () => setView('now'), { cls: 'v-back' });
   const head = h('header', { class: 'v-head' }, back, h('h1', { class: 'v-title' }, 'Stats'));
@@ -296,11 +297,6 @@ export function mountStats(root) {
     // Songs with no usable genre tag sit in one dimmed "Unknown" row; the percentages are of everything listened to, so the bars add up.
     const unknown = r.genres.find((g) => g.name === 'Unknown');
     const all = total + (unknown?.secs ?? 0);
-    const row = (g, cls = '') => h('li', { class: `st-genre${cls}` },
-      h('span', { class: 'st-genre-name' }, g.name),
-      h('span', { class: 'st-genre-bar', role: 'presentation' }, h('i', { style: { width: `${Math.max(3, (g.secs / all) * 100)}%` } })),
-      h('span', { class: 'st-genre-pct' }, `${Math.round((g.secs / all) * 100)}%`));
-    const bars = [...real.slice(0, 6).map((g) => row(g)), ...(unknown?.secs ? [row(unknown, ' is-unknown')] : [])];
     const facts = [];
     if (part) facts.push(['Time of day', part.nick, `${Math.round(part.share * 100)}% of your listening is in the ${part.name}`]);
     if (r.tracks_heard >= 3) facts.push(['Discovery', `${Math.round((r.new_tracks / r.tracks_heard) * 100)}% new`, `${r.new_tracks} of the ${r.tracks_heard} songs were new to you`]);
@@ -310,8 +306,36 @@ export function mountStats(root) {
       h('h2', { class: 'st-h2', id: 'st-taste-h' }, 'Your taste'),
       line ? h('p', { class: 'st-taste-line' }, line) : null,
       h('div', { class: 'st-taste-grid' },
-        bars.length ? h('ul', { class: 'st-genres', 'aria-label': 'Genres' }, bars) : h('p', { class: 'hint' }, 'No genre tags to break down yet. The tag editor can add them.'),
+        real.length || unknown?.secs ? genreRanking(real, unknown, all) : h('p', { class: 'hint' }, 'No genre tags to break down yet. The tag editor can add them.'),
         facts.length ? h('dl', { class: 'st-factlist' }, facts.map(([k, v, s]) => h('div', { class: 'st-fact' }, h('dt', null, k), h('dd', null, h('b', null, v), h('span', null, s))))) : null));
+  }
+
+  /**
+   * Genres, most listened first. A song's time is shared between its genres, so the percentages add up;
+   * the play count is of every song that has the genre. A row opens those songs in the library.
+   */
+  function genreRanking(real, unknown, all) {
+    const FIRST = 8;
+    const box = h('div', { class: 'st-genre-box' });
+    const bar = (g) => [
+      h('span', { class: 'st-genre-bar', role: 'presentation' }, h('i', { style: { width: `${Math.max(3, (g.secs / all) * 100)}%` } })),
+      h('span', { class: 'st-genre-pct' }, `${Math.round((g.secs / all) * 100)}%`),
+    ];
+    // Separate pieces, so each can be translated on its own.
+    const note = (g) => [h('span', null, plural(g.plays, 'play')), ' · ', h('span', null, plural(g.tracks, 'song')), ' · ', h('span', null, fmtDuration(g.full_secs))];
+    const paint = () => {
+      const rows = (allGenres ? real : real.slice(0, FIRST)).map((g, i) => h('li', null,
+        h('button', { class: 'st-genre', type: 'button', title: 'Show these songs', onclick: () => showGenreInLibrary(g.name) },
+          h('span', { class: 'st-genre-rank' }, String(i + 1)),
+          h('span', { class: 'st-genre-text' }, h('b', { class: 'st-genre-name' }, g.name), h('small', null, note(g))),
+          bar(g))));
+      if (unknown?.secs) rows.push(h('li', null, h('div', { class: 'st-genre is-unknown' },
+        h('span', { class: 'st-genre-rank' }), h('span', { class: 'st-genre-text' }, h('b', null, 'Unknown'), h('small', null, 'no genre in the tags')), bar(unknown))));
+      box.replaceChildren(h('ol', { class: 'st-genres', 'aria-label': 'Genres, most listened first' }, rows),
+        real.length > FIRST ? button(allGenres ? 'Show fewer' : `Show all ${real.length} genres`, () => { allGenres = !allGenres; paint(); }, { cls: 'st-genre-more' }) : '');
+    };
+    paint();
+    return box;
   }
 
   // ---- mixes ----

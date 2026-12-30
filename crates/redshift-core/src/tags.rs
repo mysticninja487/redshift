@@ -164,7 +164,7 @@ pub fn read_form(path: &Path) -> Result<TagForm> {
         artist: tag.artist().map(|s| s.trim().to_string()).unwrap_or_default(),
         album: tag.album().map(|s| s.trim().to_string()).unwrap_or_default(),
         album_artist: text(tag, ItemKey::AlbumArtist),
-        genre: tag.genre().map(|s| s.trim().to_string()).unwrap_or_default(),
+        genre: crate::meta::genre_of(Some(tag)),
         composer: text(tag, ItemKey::Composer),
         comment: tag.comment().map(|s| s.trim().to_string()).unwrap_or_default(),
         year: tag.date().map(|d| d.year),

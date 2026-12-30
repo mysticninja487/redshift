@@ -171,6 +171,10 @@ struct Db {
     version: u32,
     folders: Vec<PathBuf>,
     tracks: Vec<TrackMeta>,
+    /// Which tag reader filled `tracks`. Older than [`TAGS_READ`] and the next scan reads every file
+    /// again. Kept apart from `version` so an older build can still open the file.
+    #[serde(default)]
+    tags_read: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -191,10 +195,15 @@ pub struct Artist {
     pub track_count: usize,
 }
 
+/// 1: every genre of a multi-value tag is read, not only the first.
+const TAGS_READ: u32 = 1;
+
 pub struct Library {
     db_path: PathBuf,
     folders: Vec<PathBuf>,
     tracks: HashMap<PathBuf, TrackMeta>,
+    /// The tracks were read by an older reader and are due to be read again.
+    stale_tags: bool,
 }
 
 impl Library {
@@ -202,10 +211,11 @@ impl Library {
     /// can't be parsed is set aside as `.bad` rather than overwritten, and the library starts empty.
     pub fn open(db_path: impl Into<PathBuf>) -> Result<Self> {
         let db_path = db_path.into();
-        let mut lib = Self { db_path, folders: Vec::new(), tracks: HashMap::new() };
+        let mut lib = Self { db_path, folders: Vec::new(), tracks: HashMap::new(), stale_tags: false };
         match fs::read(&lib.db_path) {
             Ok(bytes) => match serde_json::from_slice::<Db>(&bytes) {
                 Ok(db) if db.version <= DB_VERSION => {
+                    lib.stale_tags = db.tags_read < TAGS_READ && !db.tracks.is_empty();
                     lib.folders = db.folders;
                     lib.tracks = db.tracks.into_iter().map(|t| (t.path.clone(), t)).collect();
                 }
@@ -226,6 +236,7 @@ impl Library {
             version: DB_VERSION,
             folders: self.folders.clone(),
             tracks: self.tracks.values().cloned().collect(),
+            tags_read: if self.stale_tags { 0 } else { TAGS_READ },
         };
         write_json_atomic(&self.db_path, &db)
     }
@@ -258,12 +269,18 @@ impl Library {
 
     /// What a scan needs to start from. Cheap enough to clone out from under a lock.
     pub fn scan_inputs(&self) -> (Vec<PathBuf>, HashMap<PathBuf, TrackMeta>) {
-        (self.folders.clone(), self.tracks.clone())
+        let mut known = self.tracks.clone();
+        if self.stale_tags {
+            // A size no file has, so each one counts as changed and is read again. Only the copy.
+            known.values_mut().for_each(|t| t.size = u64::MAX);
+        }
+        (self.folders.clone(), known)
     }
 
     /// Replaces the track list with a scan's result.
     pub fn apply_scan(&mut self, result: ScanResult) {
         self.tracks = result.tracks.into_iter().map(|t| (t.path.clone(), t)).collect();
+        self.stale_tags = false;
     }
 
     /// Replaces one track's tags after the file was edited. Keeps the date it was added; a track
@@ -600,5 +617,39 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "[1,2,3]");
         write_json_atomic(&path, &vec![9]).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "[9]");
+    }
+
+    #[test]
+    fn a_library_from_an_older_tag_reader_is_read_again_once() {
+        let music = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tagged.flac"), music.path().join("a.flac")).unwrap();
+        let db = data.path().join("library.json");
+        let mut lib = Library::open(&db).unwrap();
+        lib.add_folder(music.path());
+        let (folders, known) = lib.scan_inputs();
+        lib.apply_scan(scan(&folders, &known, &mut |_| {}));
+        lib.save().unwrap();
+        // As an older build wrote it: no `tags_read`, and a genre it had cut short.
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&db).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("tags_read");
+        json["tracks"][0]["genre"] = "old".into();
+        json["tracks"][0]["added"] = 123.into();
+        std::fs::write(&db, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        let mut lib = Library::open(&db).unwrap();
+        lib.save().unwrap(); // saving before the scan must not forget that it is due
+        let mut lib = Library::open(&db).unwrap();
+        let (folders, known) = lib.scan_inputs();
+        assert!(has_changes(&folders, &known), "the automatic rescan picks it up");
+        let result = scan(&folders, &known, &mut |_| {});
+        assert_eq!((result.report.updated, result.report.unchanged), (1, 0));
+        lib.apply_scan(result);
+        let t = lib.tracks()[0].clone();
+        assert_eq!((t.genre.as_str(), t.added), ("Test", 123), "tags read again, date added kept");
+        lib.save().unwrap();
+        let lib = Library::open(&db).unwrap();
+        let (folders, known) = lib.scan_inputs();
+        assert!(!has_changes(&folders, &known), "only once");
     }
 }

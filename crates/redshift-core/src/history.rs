@@ -36,6 +36,10 @@ struct Db {
     paths: Vec<PathBuf>,
     /// `[bucket, track index, seconds, plays]`
     rows: Vec<(u32, u32, f32, u16)>,
+    /// `[track index, genre tag]`: the genres each track had when it was last seen, so rankings keep
+    /// working after a file is moved, deleted or was never in the library (a streamed song). Files
+    /// from before genres were recorded simply have none.
+    genres: Vec<(u32, String)>,
 }
 
 /// What one track added up to over a stretch of time.
@@ -59,13 +63,15 @@ pub struct History {
     index: HashMap<PathBuf, u32>,
     rows: Vec<Row>,
     at: HashMap<(u32, u32), usize>,
+    /// The raw genre tag (`Rock//Pop`) each track had when last seen.
+    genres: HashMap<PathBuf, String>,
 }
 
 impl History {
     /// Opens the file, or starts empty if there isn't one. A damaged file is set aside as `.bad`.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
-        let mut h = History { path: path.clone(), paths: Vec::new(), index: HashMap::new(), rows: Vec::new(), at: HashMap::new() };
+        let mut h = History { path: path.clone(), paths: Vec::new(), index: HashMap::new(), rows: Vec::new(), at: HashMap::new(), genres: HashMap::new() };
         if let Ok(bytes) = std::fs::read(&path) {
             match serde_json::from_slice::<Db>(&bytes) {
                 Ok(db) => h.load(db),
@@ -82,6 +88,11 @@ impl History {
     fn load(&mut self, db: Db) {
         self.index = db.paths.iter().enumerate().map(|(i, p)| (p.clone(), i as u32)).collect();
         self.paths = db.paths;
+        for (track, genre) in db.genres {
+            if let Some(p) = self.paths.get(track as usize).filter(|_| !genre.trim().is_empty()) {
+                self.genres.insert(p.clone(), genre);
+            }
+        }
         for (bucket, track, secs, plays) in db.rows {
             // A row that points at a path that isn't there is skipped rather than trusted.
             if (track as usize) < self.paths.len() && secs.is_finite() && secs >= 0.0 {
@@ -125,7 +136,44 @@ impl History {
         self.push(Row { bucket, track, secs: secs.max(0.0) as f32, plays });
     }
 
+    /// Remembers the genre tag a track has now (`""` forgets it). True if that changed anything.
+    /// Only tracks the log already knows are kept: a genre with no listening behind it is no use.
+    pub fn set_genre(&mut self, path: &Path, raw: &str) -> bool {
+        let raw = raw.trim();
+        if !self.index.contains_key(path) {
+            return false;
+        }
+        if raw.is_empty() {
+            return self.genres.remove(path).is_some();
+        }
+        if self.genres.get(path).is_some_and(|g| g == raw) {
+            return false;
+        }
+        self.genres.insert(path.to_path_buf(), raw.to_owned());
+        true
+    }
+
+    /// The genre tag a track had when it was last seen.
+    pub fn genre(&self, path: &Path) -> Option<&str> {
+        self.genres.get(path).map(String::as_str)
+    }
+
+    /// Brings every remembered genre up to date with the library: a track the library has takes the
+    /// library's tag (empty included, so a genre you removed stays removed); one it doesn't have keeps
+    /// what was remembered. True if anything changed.
+    pub fn refresh_genres<'a>(&mut self, lib_genre: impl Fn(&Path) -> Option<&'a str>) -> bool {
+        let paths: Vec<PathBuf> = self.paths.clone();
+        let mut changed = false;
+        for p in &paths {
+            if let Some(g) = lib_genre(p) {
+                changed |= self.set_genre(p, g);
+            }
+        }
+        changed
+    }
+
     pub fn clear(&mut self) {
+        self.genres.clear();
         self.paths.clear();
         self.index.clear();
         self.rows.clear();
@@ -139,7 +187,9 @@ impl History {
             self.reindex();
         }
         let rows = self.rows.iter().map(|r| (r.bucket, r.track, (r.secs * 10.0).round() / 10.0, r.plays)).collect();
-        write_json_atomic(&self.path, &Db { version: DB_VERSION, paths: self.paths.clone(), rows })
+        let mut genres: Vec<(u32, String)> = self.genres.iter().filter_map(|(p, g)| self.index.get(p).map(|&i| (i, g.clone()))).collect();
+        genres.sort();
+        write_json_atomic(&self.path, &Db { version: DB_VERSION, paths: self.paths.clone(), rows, genres })
     }
 
     /// Rebuilds the lookup tables after rows were dropped.
@@ -156,6 +206,8 @@ impl History {
             });
             self.push(Row { track, ..r });
         }
+        let kept: std::collections::HashSet<&PathBuf> = self.paths.iter().collect();
+        self.genres.retain(|p, _| kept.contains(p));
     }
 
     fn in_range(row: &Row, from: u64, to: u64) -> bool {
@@ -361,5 +413,67 @@ mod tests {
         assert_eq!(h.len(), MAX_ROWS);
         assert_eq!(h.total(0, 10 * BUCKET_SECS).secs, 0.0, "the first rows were dropped");
         assert_eq!(h.total(0, u64::MAX).secs, MAX_ROWS as f64);
+    }
+
+    #[test]
+    fn a_tracks_genres_are_remembered_with_its_listening_and_survive_a_reopen() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = open(d.path());
+        let (a, b) = (Path::new("/a.flac"), Path::new("/b.flac"));
+        assert!(!h.set_genre(a, "Rock//Pop"), "a track never heard has no place in the log");
+        h.add(a, DAY, 30.0, 1);
+        h.add(b, DAY, 30.0, 1);
+        assert!(h.set_genre(a, " Rock//Pop "));
+        assert!(!h.set_genre(a, "Rock//Pop"), "nothing changed");
+        assert_eq!(h.genre(a), Some("Rock//Pop"));
+        assert_eq!(h.genre(b), None);
+        h.save().unwrap();
+        let mut h = open(d.path());
+        assert_eq!(h.genre(a), Some("Rock//Pop"));
+        assert!(h.set_genre(a, ""), "an emptied tag is forgotten");
+        assert_eq!(h.genre(a), None);
+    }
+
+    #[test]
+    fn refreshing_follows_the_library_and_keeps_what_it_no_longer_has() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = open(d.path());
+        let (a, b, c) = (Path::new("/a.flac"), Path::new("/b.flac"), Path::new("/c.flac"));
+        for p in [a, b, c] {
+            h.add(p, DAY, 30.0, 1);
+        }
+        h.set_genre(a, "Rock");
+        h.set_genre(b, "Jazz");
+        h.set_genre(c, "Blues");
+        // a was retagged, b left the library, c's tag was removed.
+        let changed = h.refresh_genres(|p| if p == a { Some("Rock//Metal") } else if p == c { Some("") } else { None });
+        assert!(changed);
+        assert_eq!((h.genre(a), h.genre(b), h.genre(c)), (Some("Rock//Metal"), Some("Jazz"), None));
+        assert!(!h.refresh_genres(|p| if p == a { Some("Rock//Metal") } else { None }), "second time nothing changes");
+    }
+
+    #[test]
+    fn an_old_file_without_genres_still_opens() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("history.json"), r#"{"version":1,"paths":["/a.flac"],"rows":[[5,0,10.0,1]]}"#).unwrap();
+        let h = open(d.path());
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.genre(Path::new("/a.flac")), None);
+    }
+
+    #[test]
+    fn genres_of_dropped_tracks_are_dropped_too() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = open(d.path());
+        for i in 0..(MAX_ROWS as u64 + 10) {
+            // /old.flac is only heard in the first rows, which are the ones that get cut.
+            h.add(Path::new(if i < 5 { "/old.flac" } else { "/new.flac" }), i * BUCKET_SECS, 1.0, 0);
+        }
+        h.set_genre(Path::new("/old.flac"), "Folk");
+        h.set_genre(Path::new("/new.flac"), "Pop");
+        h.save().unwrap();
+        assert_eq!(h.genre(Path::new("/old.flac")), None);
+        assert_eq!(h.genre(Path::new("/new.flac")), Some("Pop"));
+        assert_eq!(open(d.path()).genre(Path::new("/new.flac")), Some("Pop"));
     }
 }
