@@ -15,6 +15,7 @@ import { icon } from '../ui/icons.js';
 import { filterPanel } from '../ui/libfilter.js';
 import { showMenu } from '../ui/menu.js';
 import { trackMenuItems } from '../ui/trackmenu.js';
+import { excludeButton, excludeMenuItem } from '../ui/exclude.js';
 import { virtualList } from '../ui/vlist.js';
 
 const TABS = [
@@ -214,11 +215,12 @@ export function mountLibrary(root) {
   const sum = (ts) => ts.reduce((s, t) => s + (t.duration_secs ?? 0), 0);
 
   /** Play, Shuffle and Add to queue for a set of paths. */
-  function actionsFor(paths) {
+  function actionsFor(paths, scope) {
     return h('div', { class: 'detail-actions' },
       button('Play', () => playPaths(paths, 0), { cls: 'primary', iconName: 'play' }),
       button('Shuffle', () => shufflePlay(paths), { iconName: 'shuffle' }),
-      button('Add to queue', () => queueAdd(paths), { iconName: 'queue' }));
+      button('Add to queue', () => queueAdd(paths), { iconName: 'queue' }),
+      scope && excludeButton(scope));
   }
 
   /** The small play + shuffle pair shown on hover over covers and rows. `getPaths` is called on click. */
@@ -258,10 +260,12 @@ export function mountLibrary(root) {
       cover.append(quickPlay(async () => a.tracks, 'on-cover'));
       const card = h('div', { class: 'album-card', role: 'button', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
         cover, h('span', { class: 'ac-title' }, a.title), h('span', { class: 'ac-artist' }, a.artist + (a.year ? ` · ${a.year}` : '')), badge && h('span', { class: 'ac-badge' }, badge(a)));
-      card.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(a.tracks), ev.clientX, ev.clientY); });
+      card.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(a.tracks, [], albumScope(a)), ev.clientX, ev.clientY); });
       return card;
     }));
   }
+
+  const albumScope = (a) => ({ kind: 'album', album: a.title, artist: a.artist });
 
   function albumDetail(a) {
     const tracks = a.tracks.map((p) => data.byPath.get(p)).filter(Boolean);
@@ -269,14 +273,14 @@ export function mountLibrary(root) {
       button('All albums', () => { detail = null; render(); }, { iconName: 'chevronLeft', cls: 'crumb' }),
       h('div', { class: 'detail-head' }, coverTile(a.tracks[0], 'detail-cover'),
         h('div', { class: 'detail-text' }, h('h2', { class: 'detail-title' }, a.title), h('div', { class: 'detail-sub' }, a.artist),
-          h('div', { class: 'detail-meta' }, [a.year, plural(a.track_count, 'track'), fmtTime(a.duration_secs)].filter(Boolean).join(' · ')), actionsFor(a.tracks))),
+          h('div', { class: 'detail-meta' }, [a.year, plural(a.track_count, 'track'), fmtTime(a.duration_secs)].filter(Boolean).join(' · ')), actionsFor(a.tracks, albumScope(a)))),
       trackTable(tracks));
   }
 
   function artistRow(name, meta, onOpen) {
     const row = h('div', { class: 'artist-row', role: 'button', tabindex: '0', onclick: onOpen, onkeydown: (e) => { if (e.key === 'Enter') onOpen(); } },
       h('span', { class: 'ar-name' }, name), h('span', { class: 'ar-meta' }, meta), quickPlay(async () => artistTracks(name).map((t) => t.path), 'on-row'));
-    row.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(artistTracks(name).map((t) => t.path)), ev.clientX, ev.clientY); });
+    row.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(artistTracks(name).map((t) => t.path), [], { kind: 'artist', name }), ev.clientX, ev.clientY); });
     return row;
   }
 
@@ -290,7 +294,7 @@ export function mountLibrary(root) {
     const albums = data.albums.filter((a) => a.artist === artist.name);
     const paths = artistTracks(artist.name).map((t) => t.path);
     return h('div', { class: 'detail' }, button('All artists', () => { detail = null; render(); }, { iconName: 'chevronLeft', cls: 'crumb' }),
-      h('div', { class: 'detail-text' }, h('h2', { class: 'detail-title' }, artist.name), h('div', { class: 'detail-meta' }, `${plural(artist.album_count, 'album')} · ${plural(artist.track_count, 'track')}`), paths.length ? actionsFor(paths) : null),
+      h('div', { class: 'detail-text' }, h('h2', { class: 'detail-title' }, artist.name), h('div', { class: 'detail-meta' }, `${plural(artist.album_count, 'album')} · ${plural(artist.track_count, 'track')}`), paths.length ? actionsFor(paths, { kind: 'artist', name: artist.name }) : null),
       albumGrid(albums));
   }
 
@@ -324,7 +328,7 @@ export function mountLibrary(root) {
       const open = () => showGenre(g.name);
       const row = h('div', { class: 'artist-row', role: 'button', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
         h('span', { class: 'ar-name' }, g.name), h('span', { class: 'ar-meta' }, plural(g.count, 'song')), quickPlay(async () => pathsOf(g.name), 'on-row'));
-      row.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(pathsOf(g.name)), ev.clientX, ev.clientY); });
+      row.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(pathsOf(g.name), [], { kind: 'genre', name: g.name }), ev.clientX, ev.clientY); });
       return row;
     }));
   }
@@ -398,7 +402,8 @@ export function mountLibrary(root) {
         button('New playlist', async () => { const n = await promptText('New playlist', { ok: 'Create', placeholder: 'Playlist name' }); if (n) { const id = await act(api.createPlaylist(n)); await reloadPlaylists(); if (id) detail = { type: 'playlist', id }; render(); } }, { iconName: 'plus' }),
         button('Import M3U', importM3u),
         button('Import online', importOnline)),
-      data.playlists.length ? data.playlists.map((p) => h('button', { class: `pl-item${detail?.id === p.id ? ' current' : ''}`, type: 'button', onclick: () => { detail = { type: 'playlist', id: p.id }; render(); } }, h('span', { class: 'pl-name' }, p.name), h('span', { class: 'pl-count' }, String(p.track_count))))
+      data.playlists.length ? data.playlists.map((p) => h('button', { class: `pl-item${detail?.id === p.id ? ' current' : ''}`, type: 'button', onclick: () => { detail = { type: 'playlist', id: p.id }; render(); },
+        oncontextmenu: async (ev) => { ev.preventDefault(); const item = await excludeMenuItem([], { kind: 'playlist', id: p.id }); if (item) showMenu([item], ev.clientX, ev.clientY); } }, h('span', { class: 'pl-name' }, p.name), h('span', { class: 'pl-count' }, String(p.track_count))))
         : h('p', { class: 'hint' }, 'No playlists yet.'));
     const right = h('div', { class: 'pl-detail' });
     if (detail?.type === 'playlist') playlistDetail(right, detail.id); else right.append(emptyNote('Choose a playlist, or make a new one.'));
@@ -454,6 +459,7 @@ export function mountLibrary(root) {
           playable.length ? [button('Play', () => act(api.playPlaylist(id, 0)), { cls: 'primary', iconName: 'play' }), button('Shuffle', () => shufflePlay(playable), { iconName: 'shuffle' }), button('Add to queue', () => queueAdd(playable), { iconName: 'queue' })] : null,
           gone.size ? button('Relink missing', relink, { iconName: 'refresh' }) : null,
           button('Rename', async () => { const n = await promptText('Rename playlist', { value: p.name }); if (n) { await act(api.renamePlaylist(id, n)); await reloadPlaylists(); render(); } }),
+          excludeButton({ kind: 'playlist', id }),
           button('Export M3U', async () => { const d = await pickSave(`${p.name}.m3u8`, [{ name: 'Playlist', extensions: ['m3u8'] }]).catch(() => null); if (d) { await act(api.exportM3u(id, d)); toast('Playlist exported'); } }),
           button('Delete', async () => { if (await confirmDialog('Delete playlist?', `"${p.name}" will be removed. Your music files are not touched.`)) { await act(api.deletePlaylist(id)); detail = null; await reloadPlaylists(); render(); } }, { iconName: 'trash' })))),
       gone.size ? h('p', { class: 'hint warn' }, `${plural(gone.size, 'track')} in this playlist ${gone.size === 1 ? 'points' : 'point'} to files that aren't on this PC (the playlist was probably made elsewhere). They're skipped when playing. If your music is in a folder that isn't in the library yet, add it under Folders and press Relink missing.`) : '',
@@ -484,6 +490,7 @@ export function mountLibrary(root) {
           const row = h('div', { class: 'folder-row', role: 'button', tabindex: '0', onclick: () => { folderPath = norm(f); render(); }, onkeydown: (e) => { if (e.key === 'Enter') { folderPath = norm(f); render(); } } },
             icon('folder', 18), h('span', { class: 'folder-path' }, f), h('span', { class: 'folder-count' }, plural(n, 'track')), quickPlay(async () => tracksUnder(data.tracks, f).map((t) => t.path), 'on-row'),
             iconButton('trash', `Remove ${f}`, async (e) => { e.stopPropagation(); if (await act(api.removeFolder(f)) !== undefined) { data.folders = await api.libraryFolders(); await load(); } }, { size: 16 }));
+          row.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(tracksUnder(data.tracks, f).map((t) => t.path), [], { kind: 'folder', path: f }), ev.clientX, ev.clientY); });
           return row;
         }), manage);
     }
@@ -494,11 +501,11 @@ export function mountLibrary(root) {
       h('div', { class: 'crumbs' }, button('Folders', () => { folderPath = null; render(); }, { iconName: 'chevronLeft', cls: 'crumb' }),
         trail.map((c, i) => [h('span', { class: 'crumb-sep' }, '/'), i === trail.length - 1 ? h('span', { class: 'crumb-here' }, c.name) : h('button', { class: 'crumb-link', type: 'button', onclick: () => { folderPath = c.path; render(); } }, c.name)])),
       h('div', { class: 'list-head' }, h('div', null, h('h2', { class: 'detail-title small' }, trail[trail.length - 1].name), h('div', { class: 'detail-meta' }, `${plural(all.length, 'track')} · ${fmtTime(sum(all))}${dirs.length ? ` · ${plural(dirs.length, 'folder')}` : ''}`)),
-        all.length ? actionsFor(all.map((t) => t.path)) : null),
+        all.length ? actionsFor(all.map((t) => t.path), { kind: 'folder', path: folderPath }) : null),
       dirs.length ? h('div', { class: 'sub-folders' }, dirs.map((d) => {
         const row = h('div', { class: 'folder-row', role: 'button', tabindex: '0', onclick: () => { folderPath = d.path; render(); }, onkeydown: (e) => { if (e.key === 'Enter') { folderPath = d.path; render(); } } },
           icon('folder', 18), h('span', { class: 'folder-path' }, d.name), h('span', { class: 'folder-count' }, plural(d.tracks.length, 'track')), quickPlay(async () => tracksUnder(data.tracks, d.path).map((t) => t.path), 'on-row'));
-        row.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(tracksUnder(data.tracks, d.path).map((t) => t.path)), ev.clientX, ev.clientY); });
+        row.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(tracksUnder(data.tracks, d.path).map((t) => t.path), [], { kind: 'folder', path: d.path }), ev.clientX, ev.clientY); });
         return row;
       })) : null,
       files.length ? trackTable(files) : (dirs.length ? null : emptyNote('No tracks in this folder.')));

@@ -510,6 +510,14 @@ fn set_count_percent(state: State<AppState>, percent: u8) {
 fn set_record_history(state: State<AppState>, on: bool) {
     state.0.set_record_history(on);
 }
+#[tauri::command(async)]
+fn history_exclusions(state: State<AppState>) -> Vec<redshift_core::app::ExclusionView> {
+    state.0.exclusions()
+}
+#[tauri::command(async)]
+fn set_history_exclusion(state: State<AppState>, rules: Vec<redshift_core::exclude::Rule>, on: bool) -> CmdResult<Vec<redshift_core::app::ExclusionView>> {
+    state.0.set_excluded(rules, on).map_err(err)
+}
 
 #[tauri::command(async)]
 fn play_stats(state: State<AppState>) -> Vec<PlayStat> {
@@ -1679,7 +1687,7 @@ fn main() {
             output_devices, set_output_device,
             eq_info, set_eq_enabled, set_eq_preamp_db, set_eq_band_db, set_eq_gains_db, apply_eq_preset, eq_curve,
             save_eq_preset, delete_eq_preset, set_tray, toggle_mini_player, mini_size, mini_on_top, favourite_paths, favourites, set_favourite, play_stats,
-            listening_totals, listening_report, listening_streak, mixes, clear_history, set_record_history, set_count_percent,
+            listening_totals, listening_report, listening_streak, mixes, clear_history, set_record_history, history_exclusions, set_history_exclusion, set_count_percent,
             reset_play_stats, song_info, app_info, open_data_folder, fonts, import_font, remove_font, relink_playlist, paths_exist,
             viz_frame, configure_viz, ui_state, set_ui_state,
             library_folders, add_library_folder, remove_library_folder, scan_library, is_scanning,

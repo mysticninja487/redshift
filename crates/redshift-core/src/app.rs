@@ -34,6 +34,7 @@ use crate::queue::{QueuePolicy, RepeatMode};
 use crate::radio::{Station, StationStore};
 use crate::thumb;
 use crate::resolve::Resolver;
+use crate::exclude::{Exclusions, Matcher, Rule};
 use crate::history::{Heard, History};
 use crate::insights::{self, Mix, MixInput, Report};
 use crate::stats::{now_secs, PlayCounter, Stats};
@@ -64,6 +65,7 @@ pub const LIBRARY_FILE: &str = "library.json";
 pub const PLAYLISTS_FILE: &str = "playlists.json";
 pub const STATS_FILE: &str = "stats.json";
 pub const HISTORY_FILE: &str = "history.json";
+pub const EXCLUSIONS_FILE: &str = "excluded.json";
 /// The listening history is written at most this often while playing (and when the app closes).
 const HISTORY_SAVE_SECS: u64 = 60;
 pub const SESSION_FILE: &str = "session.json";
@@ -393,6 +395,14 @@ pub struct SongInfo {
     pub lyrics: &'static str,
 }
 
+/// One exclusion rule, with the words it is listed by.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExclusionView {
+    pub rule: Rule,
+    pub title: String,
+    pub detail: String,
+}
+
 /// How often and how recently a track was played.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PlayStat {
@@ -413,6 +423,8 @@ pub struct App {
     stats: Mutex<Stats>,
     stats_dirty: AtomicBool,
     history: Mutex<History>,
+    /// What is not to be counted in the history (see [`crate::exclude`]).
+    exclusions: Mutex<Exclusions>,
     history_dirty: AtomicBool,
     history_saved: Mutex<Instant>,
     /// Decides when a play counts, and when [`poll_playback`](App::poll_playback) last ran.
@@ -515,6 +527,7 @@ impl App {
             stats: Mutex::new(Stats::open(data_dir.join(STATS_FILE))?),
             stats_dirty: AtomicBool::new(false),
             history: Mutex::new(History::open(data_dir.join(HISTORY_FILE))?),
+            exclusions: Mutex::new(Exclusions::open(data_dir.join(EXCLUSIONS_FILE))),
             history_dirty: AtomicBool::new(false),
             history_saved: Mutex::new(Instant::now()),
             counter: Mutex::new((PlayCounter::default(), None)),
@@ -1450,10 +1463,12 @@ impl App {
             guard.1 = Some(now);
             (guard.0.tick(current.as_ref(), playing, pos, dt, f64::from(self.settings.lock().count_percent.clamp(1, 100)) / 100.0), dt)
         };
+        // A song left out of the history isn't logged, counted, scrobbled or reported anywhere.
+        let excluded = current.as_ref().is_some_and(|c| self.is_excluded(&c.path));
         // The scrobbling services get their own count (half the song or four minutes); radio is left out inside.
-        self.scrobble_tick(current.as_ref(), playing, pos, dt);
+        self.scrobble_tick(current.as_ref().filter(|_| !excluded), playing, pos, dt);
         // A radio station isn't a song in the library: it stays out of history and stats.
-        let current = current.filter(|c| !crate::util::is_url(&c.path));
+        let current = current.filter(|c| !excluded && !crate::util::is_url(&c.path));
         if let Some(cur) = &current {
             if playing && self.settings.lock().record_history {
                 // The genres are read before the history is locked (the report locks them the other way round).
@@ -1520,17 +1535,17 @@ impl App {
     }
     /// How much was heard in each of the ranges, given as `(from, to)` seconds since the epoch, `to` excluded.
     pub fn listening_totals(&self, ranges: &[(u64, u64)]) -> Vec<Heard> {
-        let h = self.history.lock();
-        ranges.iter().take(400).map(|&(a, b)| h.total(a, b)).collect()
+        self.with_counted_history(|h| ranges.iter().take(400).map(|&(a, b)| h.total(a, b)).collect())
     }
     /// Days in a row with a played song, in the person's own time zone.
     pub fn listening_streak(&self, tz_offset_min: i32) -> insights::Streak {
         let tz = tz_offset_min.clamp(-14 * 60, 14 * 60);
         let today = (now_secs() as i64 + tz as i64 * 60).div_euclid(86_400);
-        insights::streak(&self.history.lock().play_days(tz), today)
+        insights::streak(&self.with_counted_history(|h| h.play_days(tz)), today)
     }
     /// The report for one range; `tz_offset_min` is the person's clock offset from UTC in minutes.
     pub fn listening_report(&self, from: u64, to: u64, tz_offset_min: i32) -> Report {
+        let m = self.excluded();
         let lib = self.library.lock();
         let tracks = lib.tracks();
         let by: std::collections::HashMap<&Path, &TrackMeta> = tracks.iter().map(|t| (t.path.as_path(), *t)).collect();
@@ -1539,29 +1554,104 @@ impl App {
         if history.refresh_genres(|p| by.get(p).map(|t| t.genre.as_str())) {
             self.history_dirty.store(true, Ordering::Release);
         }
-        insights::report(&history, &by, from, to, tz_offset_min.clamp(-14 * 60, 14 * 60))
+        let tz = tz_offset_min.clamp(-14 * 60, 14 * 60);
+        if m.is_empty() {
+            return insights::report(&history, &by, from, to, tz);
+        }
+        let view = history.filtered(|p, genre| !m.matches(p, by.get(p).copied(), genre));
+        insights::report(&view, &by, from, to, tz)
     }
     /// Mixes made from the history, the play counts and the favourites, for today.
     pub fn mixes(&self) -> Vec<Mix> {
         let favourites: std::collections::HashSet<PathBuf> = self.stats.lock().favourites().into_iter().collect();
-        let stats = self.stats.lock().all().clone();
+        let mut stats = self.stats.lock().all().clone();
+        let m = self.excluded();
         let lib = self.library.lock();
-        let tracks = lib.tracks();
-        insights::mixes(&MixInput { history: &self.history.lock(), lib: &tracks, stats: &stats, favourites: &favourites, now: now_secs() })
+        let mut tracks = lib.tracks();
+        let history = self.history.lock();
+        let view;
+        let history = if m.is_empty() {
+            &*history
+        } else {
+            tracks.retain(|t| !m.matches(&t.path, Some(t), None));
+            stats.retain(|p, _| !m.matches(p, lib.get(p), history.genre(p)));
+            view = history.filtered(|p, genre| !m.matches(p, lib.get(p), genre));
+            &view
+        };
+        insights::mixes(&MixInput { history, lib: &tracks, stats: &stats, favourites: &favourites, now: now_secs() })
     }
 
     /// Play counts and last-played times of every track that has been played.
     pub fn play_stats(&self) -> Vec<PlayStat> {
+        let m = self.excluded();
+        let lib = self.library.lock();
         let mut v: Vec<PlayStat> = self
             .stats
             .lock()
             .all()
             .iter()
+            .filter(|(p, _)| m.is_empty() || !m.matches(p, lib.get(p), None))
             .map(|(p, s)| PlayStat { path: p.clone(), plays: s.plays, last_played: s.last_played })
             .collect();
         v.sort_by(|a, b| a.path.cmp(&b.path));
         v
     }
+    /// The rules as a matcher, with the songs of the excluded playlists as they are now.
+    fn excluded(&self) -> Matcher {
+        let rules = self.exclusions.lock().rules().to_vec();
+        if rules.is_empty() {
+            return Matcher::default();
+        }
+        let playlists = self.playlists.lock();
+        Matcher::new(&rules, |id| playlists.get(id).map(|p| p.tracks.clone()).unwrap_or_default())
+    }
+
+    /// Is this song left out of the listening history?
+    pub fn is_excluded(&self, path: &Path) -> bool {
+        let m = self.excluded();
+        !m.is_empty() && m.matches(path, self.track_meta(path).ok().as_ref(), None)
+    }
+
+    /// Runs `f` on the history without the excluded songs.
+    fn with_counted_history<T>(&self, f: impl FnOnce(&History) -> T) -> T {
+        let m = self.excluded();
+        if m.is_empty() {
+            return f(&self.history.lock());
+        }
+        let view = {
+            let lib = self.library.lock();
+            self.history.lock().filtered(|p, genre| !m.matches(p, lib.get(p), genre))
+        };
+        f(&view)
+    }
+
+    /// The rules, each with the words to list it by.
+    pub fn exclusions(&self) -> Vec<ExclusionView> {
+        let rules = self.exclusions.lock().rules().to_vec();
+        rules
+            .into_iter()
+            .map(|rule| {
+                let (title, detail) = match &rule {
+                    Rule::Song { path } => match self.track_meta(path) {
+                        Ok(t) => (t.title, t.artist),
+                        Err(_) => (path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), path.to_string_lossy().into_owned()),
+                    },
+                    Rule::Folder { path } => (path.to_string_lossy().into_owned(), String::new()),
+                    Rule::Artist { name } | Rule::Genre { name } => (name.clone(), String::new()),
+                    Rule::Album { album, artist } => (album.clone(), artist.clone()),
+                    Rule::Playlist { id } => (self.playlists.lock().get(*id).map(|p| p.name.clone()).unwrap_or_default(), String::new()),
+                };
+                ExclusionView { rule, title, detail }
+            })
+            .collect()
+    }
+
+    /// Leaves these out of the listening history, or with `on` false counts them again.
+    pub fn set_excluded(&self, rules: Vec<Rule>, on: bool) -> Result<Vec<ExclusionView>> {
+        self.exclusions.lock().set(rules, on)?;
+        Ok(self.exclusions())
+    }
+
     /// Everything known about one song, for its info dialog: tags, audio and file details, and how
     /// it has been listened to.
     pub fn song_info(&self, path: &Path) -> Result<SongInfo> {
@@ -1736,7 +1826,9 @@ impl App {
         self.with_playlists(|s| s.rename(id, name))
     }
     pub fn delete_playlist(&self, id: PlaylistId) -> Result<()> {
-        self.with_playlists(|s| s.delete(id))
+        self.with_playlists(|s| s.delete(id))?;
+        // Its rule goes with it: ids can be reused, and a new playlist must not inherit it.
+        self.exclusions.lock().set(vec![Rule::Playlist { id }], false)
     }
     pub fn move_playlist(&self, id: PlaylistId, to: usize) -> Result<()> {
         self.with_playlists(|s| s.move_playlist(id, to))
@@ -2756,12 +2848,52 @@ pub(crate) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(app.listening_totals(&[(0, u64::MAX)])[0].secs, before);
+        // On again, with the song left out: playing it logs and counts nothing.
+        app.set_record_history(true);
+        app.set_excluded(vec![Rule::Song { path: f.clone() }], true).unwrap();
+        let plays = app.stats.lock().get(&f).plays;
+        app.player.set_queue(vec![f.clone()], 0, true);
+        for _ in 0..30 {
+            app.poll_playback();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(app.stats.lock().get(&f).plays, plays);
+        app.set_excluded(vec![Rule::Song { path: f.clone() }], false).unwrap();
+        assert_eq!(app.listening_totals(&[(0, u64::MAX)])[0].secs, before);
         app.player.stop();
         // Clearing leaves play counts alone.
         app.clear_history().unwrap();
         assert_eq!(app.listening_totals(&[(0, u64::MAX)])[0], Heard::default());
         assert!(!app.play_stats().is_empty());
         assert_eq!(open(state.path()).listening_totals(&[(0, u64::MAX)])[0], Heard::default());
+    }
+
+    #[test]
+    fn an_excluded_song_is_hidden_from_history_and_comes_back() {
+        let state = tempfile::tempdir().unwrap();
+        let app = open(state.path());
+        let song = PathBuf::from("/m/Sleep/rain.flac");
+        app.history.lock().add(&song, 86_400, 100.0, 1);
+        app.stats.lock().record_play(&song);
+        let heard = || app.listening_totals(&[(0, u64::MAX)])[0].plays;
+        assert_eq!((heard(), app.play_stats().len(), app.listening_streak(0).total_days), (1, 1, 1));
+        let folder = Rule::Folder { path: "/m/Sleep".into() };
+        app.set_excluded(vec![folder.clone()], true).unwrap();
+        assert!(app.is_excluded(&song));
+        assert_eq!((heard(), app.play_stats().len(), app.listening_streak(0).total_days), (0, 0, 0));
+        assert_eq!(app.listening_report(0, u64::MAX, 0).plays, 0);
+        assert!(open(state.path()).is_excluded(&song), "rules are saved");
+        app.set_excluded(vec![folder], false).unwrap();
+        assert_eq!((heard(), app.play_stats().len()), (1, 1));
+        // A playlist rule follows the playlist, and goes when the playlist does.
+        let id = app.create_playlist("Sleep", vec![]).unwrap();
+        app.set_excluded(vec![Rule::Playlist { id }], true).unwrap();
+        assert!(!app.is_excluded(&song));
+        app.add_to_playlist(id, std::slice::from_ref(&song), None).unwrap();
+        assert!(app.is_excluded(&song));
+        assert_eq!(app.exclusions()[0].title, "Sleep");
+        app.delete_playlist(id).unwrap();
+        assert!(app.exclusions().is_empty());
     }
 
     #[test]

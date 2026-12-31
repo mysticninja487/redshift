@@ -172,6 +172,7 @@ export const api = {
   mixes: () => invoke('mixes'),
   clearHistory: () => invoke('clear_history'),
   setRecordHistory: (on) => invoke('set_record_history', { on }),
+  historyExclusions: () => invoke('history_exclusions'), setHistoryExclusion: (rules, on) => invoke('set_history_exclusion', { rules, on }),
   favouritePaths: () => invoke('favourite_paths'), setFavourite: (paths, on) => invoke('set_favourite', { paths, on }),
   playStats: () => invoke('play_stats'), resetPlayStats: (path = null) => invoke('reset_play_stats', { path }),
   // fonts and tray

@@ -7,9 +7,11 @@ import { emit } from '../bus.js';
 import { toast } from '../util.js';
 import { confirmDialog, promptText } from './dialog.js';
 import { offlineMenuItem } from '../offline.js';
+import { excludeMenuItem } from './exclude.js';
 
-/** Menu items acting on `paths`. `extra` items are added at the top. */
-export async function trackMenuItems(paths, extra = []) {
+/** Menu items acting on `paths`. `extra` items are added at the top. `scope` says what the songs are
+ * (an album, a folder…), so leaving them out of the history covers ones added to it later too. */
+export async function trackMenuItems(paths, extra = [], scope = null) {
   let lists = [], held = new Map(); // held: playlist id -> how many of these songs it already has
   try {
     lists = await api.playlists();
@@ -30,6 +32,7 @@ export async function trackMenuItems(paths, extra = []) {
   // Songs on the person's server have no file here to edit tags in or save lyrics beside.
   const local = !paths.some(isServerPath);
   const offlineItem = await offlineMenuItem(paths);
+  const excludeItem = await excludeMenuItem(paths, scope);
   return [
     ...extra,
     { label: 'Play now', onClick: () => playPaths(paths, 0) },
@@ -43,6 +46,7 @@ export async function trackMenuItems(paths, extra = []) {
     ] : []),
     { label: paths.every((p) => state.favs.has(p)) ? 'Remove from favourites' : 'Add to favourites', onClick: () => toggleFavourite(paths) },
     ...(offlineItem ? [offlineItem] : []),
+    ...(excludeItem ? [excludeItem] : []),
     {
       label: 'Add to playlist',
       submenu: [

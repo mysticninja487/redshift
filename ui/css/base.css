@@ -213,6 +213,8 @@ html[data-asleep="true"] *, html[data-asleep="true"] *::before, html[data-asleep
 [data-frame="custom"][data-skin="classic"] #app { grid-template-rows: 32px minmax(0, 1fr); }
 [data-frame="custom"][data-skin="classic"] .chrome { grid-row: 1 / span 2; }
 [data-frame="custom"][data-skin="classic"] .views { grid-row: 2; }
+/* the player bar too: left in row 1 it would sit in the title strip, hanging off the top of the window and over the drag handle */
+:root[data-frame="custom"][data-skin="classic"] .dock { grid-row: 2; }
 /* the strip lives on <body>, outside #app's stacking context, so it would sit over the buttons: it stops where they start */
 [data-frame="custom"][data-skin="classic"] .win-strip { display: block; position: fixed; top: 0; left: var(--side-w); right: calc(3 * 44px); height: 32px; z-index: 4; }
 [data-frame="custom"][data-skin="classic"] .win-ctl { position: fixed; top: 0; right: 0; height: 32px; margin: 0; z-index: 60; }

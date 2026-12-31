@@ -172,6 +172,26 @@ impl History {
         changed
     }
 
+    /// A copy holding only the tracks `keep` says yes to (given the path and the remembered genre).
+    /// The copy is for reading: it shares the file name, so it is never saved.
+    pub fn filtered(&self, keep: impl Fn(&Path, Option<&str>) -> bool) -> History {
+        let mut out = History { path: self.path.clone(), paths: Vec::new(), index: HashMap::new(), rows: Vec::new(), at: HashMap::new(), genres: HashMap::new() };
+        let kept: Vec<bool> = self.paths.iter().map(|p| keep(p, self.genre(p))).collect();
+        let mut moved = vec![0u32; self.paths.len()];
+        for (i, p) in self.paths.iter().enumerate().filter(|(i, _)| kept[*i]) {
+            moved[i] = out.paths.len() as u32;
+            out.index.insert(p.clone(), moved[i]);
+            out.paths.push(p.clone());
+            if let Some(g) = self.genres.get(p) {
+                out.genres.insert(p.clone(), g.clone());
+            }
+        }
+        for r in self.rows.iter().filter(|r| kept[r.track as usize]) {
+            out.push(Row { track: moved[r.track as usize], ..*r });
+        }
+        out
+    }
+
     pub fn clear(&mut self) {
         self.genres.clear();
         self.paths.clear();

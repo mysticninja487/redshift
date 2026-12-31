@@ -5,6 +5,8 @@ import { frameCustom, setFrame } from '../winframe.js';
 import { api, pickFile, pickSave } from '../api.js';
 import { promptText } from '../ui/dialog.js';
 import { emit, on } from '../bus.js';
+import { t } from '../i18n.js';
+import { setExcluded } from '../ui/exclude.js';
 import { refreshServer } from '../server.js';
 import { act, refreshPlayer, refreshSettings, refreshStats, setView } from '../controller.js';
 import { ACTIONS, captureKeys, comboFor, comboFromEvent, prettyCombo, setCombo } from '../keys.js';
@@ -801,6 +803,7 @@ export function mountSettings(root) {
           { hint: 'How much of a song you need to hear for it to count as a play, as a share of its length. It sets the play counts, the Most played lists, the Stats screen and your mixes. Skipping past a song doesn\'t count. Double-click the slider to go back to 50%. Songs that are already counted stay counted.' }),
         row('Keep a listening history', toggle({ label: 'Keep a listening history', value: state.settings?.record_history ?? true, onChange: async (v) => { await act(api.setRecordHistory(v)); await refreshSettings(); render(); } }),
           { hint: 'Remembers when and for how long you listen, for the Stats screen and your mixes. It is stored on this computer only and never sent anywhere.' })),
+      exclusionsGroup(),
       libraryDataGroup());
   }
 
@@ -973,6 +976,21 @@ export function mountSettings(root) {
         if (!await confirmDialog('Reset all appearance settings?', 'Every skin goes back to its defaults: colours, type, shape, layout and visualiser. Shortcuts, your music, playlists and playback settings are untouched.', { ok: 'Reset appearance' })) return;
         const { setPref } = await import('../prefs.js'); setPref('skins', {}); render();
       }, { cls: 'danger' })));
+  /** What has been left out of the listening history, with a way back. */
+  function exclusionsGroup() {
+    const kinds = { song: 'Song', album: 'Album', artist: 'Artist', genre: 'Genre', folder: 'Folder', playlist: 'Playlist' };
+    const list = h('div', { class: 'ex-list' });
+    api.historyExclusions().then((rows) => {
+      list.append(...(rows.length ? rows.map((e) => row(e.title || kinds[e.rule.kind],
+        button('Count again', async () => { await setExcluded([e.rule], false); render(); }),
+        { hint: [t(kinds[e.rule.kind]), e.detail].filter(Boolean).join(' \u00b7 ') })) : [h('p', { class: 'hint' }, 'Nothing is left out.')]));
+      list.querySelectorAll('.set-label > span').forEach((s) => s.setAttribute('translate', 'no'));
+    }).catch((e) => console.error('exclusions', e));
+    return group('Left out of the listening history',
+      h('p', { class: 'hint' }, 'Right-click a song, album, artist, genre, folder or playlist to leave it out. It is not logged, counted or scrobbled, and what was already recorded stays hidden until you count it again.'),
+      list);
+  }
+
   /** Wipes the play counts that drive Most played, Recently played and Not played. The Stats history is separate. */
   const libraryDataGroup = () =>
     group('Library data',
