@@ -136,6 +136,7 @@
 .crumb-sep { color: var(--fg3); } .crumb-here { font-weight: 600; }
 .crumb-link { border: 0; background: none; color: var(--fg2); padding: 2px 4px; border-radius: 4px; } .crumb-link:hover { color: var(--fg); text-decoration: underline; }
 .list-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.genre-tools { display: flex; justify-content: flex-end; margin-bottom: 10px; }
 .list-head .detail-actions { margin-top: 0; } .list-head-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .detail-title.small { font-size: clamp(1.3rem, 2vw, 1.8rem); }
 .segmented { display: inline-flex; padding: 3px; gap: 2px; border: var(--bw) solid var(--line); border-radius: var(--r-btn); justify-self: start; }

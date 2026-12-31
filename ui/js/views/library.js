@@ -324,13 +324,18 @@ export function mountLibrary(root) {
     if (!data.genres.length) return emptyNote('No songs here have a genre tag yet.');
     if (!list.length) return emptyNote('No genres match.');
     const pathsOf = (name) => data.tracks.filter((t) => hasGenre(t, name)).map((t) => t.path);
-    return h('div', { class: 'artist-list genre-list' }, list.map((g) => {
+    // data.genres comes most songs first.
+    const order = getPrefs().library.genreSort === 'name' ? 'name' : 'count';
+    if (order === 'name') list.sort((a, b) => cmp(a.name, b.name));
+    const sorter = select({ label: 'Sort genres', value: order, options: [{ value: 'count', label: 'Most songs' }, { value: 'name', label: 'A to Z' }], onChange: (v) => { setPref('library.genreSort', v); render(); } });
+    const rows = h('div', { class: 'artist-list genre-list' }, list.map((g) => {
       const open = () => showGenre(g.name);
       const row = h('div', { class: 'artist-row', role: 'button', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
         h('span', { class: 'ar-name' }, g.name), h('span', { class: 'ar-meta' }, plural(g.count, 'song')), quickPlay(async () => pathsOf(g.name), 'on-row'));
       row.addEventListener('contextmenu', async (ev) => { ev.preventDefault(); showMenu(await trackMenuItems(pathsOf(g.name), [], { kind: 'genre', name: g.name }), ev.clientX, ev.clientY); });
       return row;
     }));
+    return h('div', null, h('div', { class: 'genre-tools' }, sorter), rows);
   }
 
   // ---- smart lists ----
@@ -549,7 +554,7 @@ export function mountLibrary(root) {
   // Where you were in the list. Rebuilding the same page (a track started, a favourite changed, a scan
   // finished) keeps it; going to another tab, album, search or sort starts at the top.
   let lastKey = '';
-  const viewKey = () => JSON.stringify([tab, query, activeRules(filter), filter.match, getPrefs().library.resultSort, folderPath, mostMode, getPrefs().library.sort, detail?.type, detail?.id, detail?.album?.name, detail?.album?.artist, detail?.artist?.name]);
+  const viewKey = () => JSON.stringify([tab, query, activeRules(filter), filter.match, getPrefs().library.resultSort, folderPath, mostMode, getPrefs().library.sort, getPrefs().library.genreSort, detail?.type, detail?.id, detail?.album?.name, detail?.album?.artist, detail?.artist?.name]);
   function restoreScroll(top, listTop) {
     body.scrollTop = top;
     const list = body.querySelector('.vlist');

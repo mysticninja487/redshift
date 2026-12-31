@@ -1310,4 +1310,6 @@ export default {
   "Genre {name}": "ジャンル {name}",
   "{n} of {m} songs": "{m}曲中{n}曲",
   "Changing or removing a genre only touches the songs that have it. A new one is added to every song.": "ジャンルの変更や削除は、そのジャンルを持つ曲だけに適用されます。新しいジャンルはすべての曲に追加されます。",
+  "Sort genres": "ジャンルの並び順",
+  "Most songs": "曲数の多い順",
 };

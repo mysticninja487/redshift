@@ -1310,4 +1310,6 @@ export default {
   "Genre {name}": "জনরা {name}",
   "{n} of {m} songs": "{m}টি গানের {n}টি",
   "Changing or removing a genre only touches the songs that have it. A new one is added to every song.": "কোনো জনরা বদলালে বা সরালে শুধু যেসব গানে সেটি আছে সেগুলোই বদলায়। নতুনটি সব গানে যোগ হয়।",
+  "Sort genres": "জনরা সাজান",
+  "Most songs": "সবচেয়ে বেশি গান",
 };

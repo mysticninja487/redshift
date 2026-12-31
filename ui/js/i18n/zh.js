@@ -1310,4 +1310,6 @@ export default {
   "Genre {name}": "流派 {name}",
   "{n} of {m} songs": "{m} 首中的 {n} 首",
   "Changing or removing a genre only touches the songs that have it. A new one is added to every song.": "修改或移除流派只影响带有该流派的歌曲。新流派会添加到所有歌曲。",
+  "Sort genres": "流派排序",
+  "Most songs": "歌曲最多",
 };

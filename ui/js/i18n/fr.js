@@ -1310,4 +1310,6 @@ export default {
   "Genre {name}": "Genre {name}",
   "{n} of {m} songs": "{n} titres sur {m}",
   "Changing or removing a genre only touches the songs that have it. A new one is added to every song.": "Modifier ou retirer un genre ne touche que les titres qui l’ont. Un nouveau est ajouté à tous.",
+  "Sort genres": "Trier les genres",
+  "Most songs": "Le plus de titres",
 };

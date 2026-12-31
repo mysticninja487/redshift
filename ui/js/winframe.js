@@ -53,13 +53,14 @@ export function initFrame(chrome) {
   if (!frameCustom()) { document.documentElement.dataset.frame = 'system'; w?.setDecorations?.(true)?.catch?.(() => {}); return; }
   document.documentElement.dataset.frame = 'custom';
   w?.setDecorations?.(false)?.catch?.(() => {});
-  chrome.addEventListener('pointerdown', (e) => { if (e.button === 0 && e.detail === 1 && !e.target.closest(INTERACTIVE)) w?.startDragging?.(); });
+  // mousedown, not pointerdown: only mouse events carry the click count in `detail` (a pointerdown's is always 0).
+  // The second press maximises here too, as Windows' own drag may swallow the dblclick event.
+  const press = (e) => { if (e.button !== 0) return; if (e.detail === 1) w?.startDragging?.(); else if (e.detail === 2) w?.toggleMaximize?.(); };
+  chrome.addEventListener('mousedown', (e) => { if (!e.target.closest(INTERACTIVE)) press(e); });
   // Classic has no top bar, so a strip across the top of the page does the dragging there.
   const strip = h('div', { class: 'win-strip', 'aria-hidden': 'true' });
-  strip.addEventListener('pointerdown', (e) => { if (e.button === 0 && e.detail === 1) w?.startDragging?.(); });
-  strip.addEventListener('dblclick', () => w?.toggleMaximize?.());
+  strip.addEventListener('mousedown', press);
   document.body.append(strip);
-  chrome.addEventListener('dblclick', (e) => { if (!e.target.closest(INTERACTIVE)) w?.toggleMaximize?.(); });
   // Resize handles. Windows keeps a resize border on a window without a title bar, but not everywhere, so these cover the edges too.
   const grips = h('div', { class: 'win-grips', 'aria-hidden': 'true' }, EDGES.map(([dir, cls]) =>
     h('i', { class: `wg wg-${cls}`, onpointerdown: (e) => { if (e.button !== 0) return; e.preventDefault(); w?.startResizeDragging?.(dir); } })));
