@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { applyFilter, sortResults, parseTime, dayStart, ago, ruleActive, newRule, emptyFilter, isLossless, isHiRes, formatsIn, detailLine, fold, playlistsNeeded, PRESETS, FIELDS, opsFor, fieldById, splitGenres, genreList } from '../js/filters.js';
+import { applyFilter, sortResults, parseTime, dayStart, ago, ruleActive, newRule, emptyFilter, isLossless, isHiRes, formatsIn, detailLine, fold, playlistsNeeded, PRESETS, FIELDS, opsFor, fieldById, splitGenres, genreList, editGenres } from '../js/filters.js';
 
 const T = (o) => ({ title: '', artist: '', album: '', album_artist: '', genre: '', duration_secs: 200, format: 'flac', path: 'D:\\Music\\x.flac', size: 30e6, added: 0, modified: 0, ...o });
 const NOW = Date.UTC(2026, 10, 27, 12) / 1000;
@@ -17,6 +17,16 @@ const playlists = new Map([['p1', new Set([tracks[0].path, tracks[2].path])], ['
 const ctx = { stats, favs, playlists, now: NOW };
 const names = (f) => applyFilter(tracks, f, ctx).map((t) => t.title);
 const F = (text, rules = [], match = 'all') => ({ text, match, rules: rules.map((r) => ({ ...newRule(r.field), ...r })) });
+
+// changing one genre of a song leaves the others
+const ren = new Map([['pop', 'K-Pop']]);
+assert.equal(editGenres('Rock//Pop//Jazz', ren), 'Rock//K-Pop//Jazz');
+assert.equal(editGenres('Rock; POP', ren), 'Rock//K-Pop', 'any casing');
+assert.equal(editGenres('Rock; Jazz', ren), null, 'a song without it keeps its tag as written');
+assert.equal(editGenres('Rock//Pop', new Map([['pop', '']])), 'Rock', 'removed');
+assert.equal(editGenres('Pop', new Map([['pop', '']])), '', 'the last one removed');
+assert.equal(editGenres('Rock//Pop', new Map([['pop', 'rock']])), 'Rock', 'renamed into one it has: once');
+assert.equal(editGenres('Rock', new Map(), ['Live', 'rock']), 'Rock//Live', 'added, without repeats');
 
 // text search: every word, any field, accents and case ignored, file name too
 assert.deepEqual(names(F('pink wall')), ['In the Flesh?']);

@@ -1303,4 +1303,11 @@ export default {
   "Nothing is left out.": "没有排除任何内容。",
   "Count again": "重新计入",
   "Folder": "文件夹",
+  "Add genre": "添加流派",
+  "Remove": "移除",
+  "Undo": "撤销",
+  "New genre": "新流派",
+  "Genre {name}": "流派 {name}",
+  "{n} of {m} songs": "{m} 首中的 {n} 首",
+  "Changing or removing a genre only touches the songs that have it. A new one is added to every song.": "修改或移除流派只影响带有该流派的歌曲。新流派会添加到所有歌曲。",
 };

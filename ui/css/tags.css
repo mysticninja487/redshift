@@ -8,6 +8,14 @@
 .tg-field.wide { grid-column: 1 / -1; }
 .tg-field.num { grid-column: span 1; }
 .tg-label { font-size: .76rem; color: var(--fg3); }
+.tg-genres { display: grid; gap: 6px; max-height: 196px; overflow-y: auto; padding: 3px; margin: 0 -3px; }
+.tg-genres:empty { display: none; }
+.tg-genre-row { display: flex; align-items: center; gap: 10px; }
+.tg-genre-row .tg-genre { flex: 1; min-width: 0; }
+.tg-genre-row.removed .tg-genre { text-decoration: line-through; opacity: .5; }
+.tg-genre-count { font-size: .76rem; color: var(--fg3); white-space: nowrap; }
+.tg-genre-add { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.tg-genre-add .hint { margin: 0; flex: 1; min-width: 200px; }
 .tg-input[aria-invalid="true"] { border-color: #ff6b5e; }
 .tg-area { resize: vertical; min-height: 54px; font-family: inherit; }
 @media (max-width: 560px) { .tg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .tg-field { grid-column: 1 / -1; } .tg-field.num { grid-column: span 1; } }

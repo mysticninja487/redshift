@@ -1303,4 +1303,11 @@ export default {
   "Nothing is left out.": "কিছুই বাদ দেওয়া হয়নি।",
   "Count again": "আবার গুনুন",
   "Folder": "ফোল্ডার",
+  "Add genre": "জনরা যোগ করুন",
+  "Remove": "সরান",
+  "Undo": "আগের মতো করুন",
+  "New genre": "নতুন জনরা",
+  "Genre {name}": "জনরা {name}",
+  "{n} of {m} songs": "{m}টি গানের {n}টি",
+  "Changing or removing a genre only touches the songs that have it. A new one is added to every song.": "কোনো জনরা বদলালে বা সরালে শুধু যেসব গানে সেটি আছে সেগুলোই বদলায়। নতুনটি সব গানে যোগ হয়।",
 };

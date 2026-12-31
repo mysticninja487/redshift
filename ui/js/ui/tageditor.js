@@ -2,6 +2,7 @@
 // for one song, or the shared fields of several. Only what was changed is written.
 
 import { api, coverUrl, pickFile } from '../api.js';
+import { editGenres, splitGenres } from '../filters.js';
 import { lineStampsOnly, stampCount, stripStamps, textOfLyrics, wordTimedCount } from '../lrc.js';
 import { h, plural, toast } from '../util.js';
 import { button } from './controls.js';
@@ -48,13 +49,52 @@ export async function openTagEditor(paths, { tab = 'details' } = {}) {
     let cover = null; // null: unchanged; 'remove'; or { file, url }
     let saving = false;
 
+    // ---- genres: each one on its own row, so one can be changed without touching the rest ----
+    const genres = new Map(); // lower-case name -> { name, count, input, removed }
+    for (const f of forms) {
+      for (const name of splitGenres(f.genre)) {
+        const e = genres.get(name.toLowerCase());
+        if (e) e.count++; else genres.set(name.toLowerCase(), { name, count: 1, removed: false });
+      }
+    }
+    const newGenres = []; // the inputs of the rows added here
+    const genreList = h('div', { class: 'tg-genres' });
+    function genreRow(e) {
+      const input = h('input', { class: 'text-input tg-input tg-genre', type: 'text', value: e?.name ?? '', autocomplete: 'off', spellcheck: 'true', translate: 'no',
+        'aria-label': e ? `Genre ${e.name}` : 'New genre', placeholder: e ? '' : 'New genre', oninput: () => touchedAny() });
+      const drop = h('button', { class: 'btn tg-genre-drop', type: 'button' }, 'Remove');
+      const row = h('div', { class: 'tg-genre-row' }, input,
+        e && !single ? h('span', { class: 'tg-genre-count' }, `${e.count} of ${forms.length} songs`) : null, drop);
+      drop.addEventListener('click', () => {
+        if (!e) { newGenres.splice(newGenres.indexOf(input), 1); row.remove(); }
+        else { e.removed = !e.removed; row.classList.toggle('removed', e.removed); input.disabled = e.removed; drop.textContent = e.removed ? 'Undo' : 'Remove'; }
+        touchedAny();
+      });
+      if (e) e.input = input; else newGenres.push(input);
+      genreList.append(row);
+      return input;
+    }
+    genres.forEach((e) => genreRow(e));
+    const genreField = h('div', { class: 'tg-field wide' }, h('span', { class: 'tg-label' }, 'Genres'), genreList,
+      h('div', { class: 'tg-genre-add' }, button('Add genre', () => genreRow().focus(), { cls: 'sy-small', iconName: 'plus' }),
+        single ? null : h('span', { class: 'hint' }, 'Changing or removing a genre only touches the songs that have it. A new one is added to every song.')));
+    const genrePlan = () => {
+      const changes = new Map();
+      for (const [key, e] of genres) {
+        const name = e.removed ? '' : e.input.value.trim();
+        if (name !== e.name) changes.set(key, name);
+      }
+      return { changes, added: newGenres.map((i) => i.value.trim()).filter(Boolean) };
+    };
+
     // ---- details ----
     const detailRows = FIELDS.filter((f) => single || !f.single).map((f) => {
+      if (f.key === 'genre') return genreField;
       const vals = forms.map((x) => x[f.key] ?? '');
       const same = vals.every((v) => v === vals[0]);
       const start = same && vals[0] !== '' ? String(vals[0]) : '';
       initial.set(f.key, { start, mixed: !same });
-      const input = h(f.area ? 'textarea' : 'input', { class: `text-input tg-input${f.area ? ' tg-area' : ''}`, id: `tg-${f.key}`, value: f.area ? undefined : start, title: f.key === 'genre' ? 'Separate several genres with //' : undefined, rows: f.area ? 2 : undefined,
+      const input = h(f.area ? 'textarea' : 'input', { class: `text-input tg-input${f.area ? ' tg-area' : ''}`, id: `tg-${f.key}`, value: f.area ? undefined : start, rows: f.area ? 2 : undefined,
         type: f.area ? undefined : 'text', inputmode: f.num ? 'numeric' : undefined, placeholder: same ? '' : 'Different in each song', autocomplete: 'off', spellcheck: f.num ? 'false' : 'true',
         oninput: () => { touched.add(f.key); input.removeAttribute('aria-invalid'); touchedAny(); } });
       if (f.area) input.value = start;
@@ -164,9 +204,15 @@ export async function openTagEditor(paths, { tab = 'details' } = {}) {
       const text = area.value, tgt = target.value;
       const lyricsChange = single && lyricsDirty && text !== embedded;
       if (lyricsChange && tgt !== 'file') edit.lyrics = text.trim() ? lineStampsOnly(text) : null; // most players cannot read word stamps in tags
-      return { edit, fileLyrics: single && lyricsDirty && tgt !== 'tags' && text.trim() ? text : null };
+      const { changes, added } = genrePlan();
+      // Each song gets its own genre list; songs whose genres don't change keep their tag as it is.
+      const edits = forms.map((f) => {
+        const genre = changes.size || added.length ? editGenres(f.genre, changes, added) : null;
+        return genre === null ? edit : { ...edit, genre: genre || null };
+      });
+      return { edits, fileLyrics: single && lyricsDirty && tgt !== 'tags' && text.trim() ? text : null };
     }
-    const dirty = () => touched.size > 0 || !!cover || (single && lyricsDirty);
+    const dirty = () => { const g = genrePlan(); return touched.size > 0 || g.changes.size > 0 || g.added.length > 0 || !!cover || (single && lyricsDirty); };
     isDirty = dirty;
     const saveBtn = button('Save', () => save(), { cls: 'primary' });
     const touchedAny = () => { saveBtn.disabled = saving || readOnly || !dirty(); };
@@ -177,13 +223,14 @@ export async function openTagEditor(paths, { tab = 'details' } = {}) {
         if (e.key) { show('details'); const el = inputs.get(e.key); el?.setAttribute('aria-invalid', 'true'); el?.focus(); }
         toast(e.message, 'error'); return;
       }
-      const { edit, fileLyrics } = plan;
-      if (!Object.keys(edit).length && fileLyrics == null) { done(false); return; }
+      const { edits, fileLyrics } = plan;
+      const todo = paths.map((p, i) => [p, edits[i]]).filter(([, e]) => Object.keys(e).length || fileLyrics != null);
+      if (!todo.length) { done(false); return; }
       saving = true; saveBtn.disabled = true; cancelBtn.disabled = true;
       const failures = [];
       let saved = 0;
-      for (const [i, p] of paths.entries()) {
-        saveBtn.textContent = paths.length > 1 ? `Saving ${i + 1} of ${paths.length}…` : 'Saving…';
+      for (const [i, [p, edit]] of todo.entries()) {
+        saveBtn.textContent = todo.length > 1 ? `Saving ${i + 1} of ${todo.length}…` : 'Saving…';
         try {
           if (Object.keys(edit).length) await api.writeTags(p, edit);
           if (fileLyrics != null) await api.saveLyricsFile(p, fileLyrics, stampCount(fileLyrics).stamped > 0);
@@ -192,7 +239,7 @@ export async function openTagEditor(paths, { tab = 'details' } = {}) {
       }
       saving = false;
       if (failures.length) {
-        toast(paths.length === 1 ? failures[0][1] : `${failures.length} of ${paths.length} songs couldn't be saved: ${failures[0][1]}`, 'error');
+        toast(paths.length === 1 ? failures[0][1] : `${failures.length} of ${todo.length} songs couldn't be saved: ${failures[0][1]}`, 'error');
         if (!saved) { saveBtn.textContent = 'Save'; cancelBtn.disabled = false; touchedAny(); return; }
       } else toast(single ? `Saved ${forms[0].title || baseName(paths[0])}` : `Saved ${plural(saved, 'song')}`);
       if (cover && cover !== 'remove') URL.revokeObjectURL(cover.url);

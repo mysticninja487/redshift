@@ -38,6 +38,17 @@ export function splitGenres(raw) {
   return out;
 }
 
+/**
+ * A song's genre tag after changing single genres in it. `changes` maps a genre (lower case) to its new
+ * name, or to '' to take it out; `added` are genres to put at the end. Gives null when the song's
+ * genres stay as they are, so its tag is left exactly as written.
+ */
+export function editGenres(raw, changes, added = []) {
+  const before = splitGenres(raw);
+  const after = splitGenres([...before.map((g) => changes.get(g.toLowerCase()) ?? g), ...added].join('//')).join('//');
+  return after === before.join('//') ? null : after;
+}
+
 /** Every genre in the library with how many songs have it, most songs first. */
 export function genreList(tracks) {
   const by = new Map();

@@ -1303,4 +1303,11 @@ export default {
   "Nothing is left out.": "No hay nada excluido.",
   "Count again": "Volver a contar",
   "Folder": "Carpeta",
+  "Add genre": "Añadir género",
+  "Remove": "Quitar",
+  "Undo": "Deshacer",
+  "New genre": "Género nuevo",
+  "Genre {name}": "Género {name}",
+  "{n} of {m} songs": "{n} de {m} canciones",
+  "Changing or removing a genre only touches the songs that have it. A new one is added to every song.": "Cambiar o quitar un género solo afecta a las canciones que lo tienen. Uno nuevo se añade a todas.",
 };
